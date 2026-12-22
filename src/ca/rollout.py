@@ -1,126 +1,140 @@
-"""Pair mechanics with a Seed and produce immutable Episode data."""
+"""Construct complete immutable States and record finite Episodes."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from itertools import islice
+
+import numpy as np
 
 from .core import alphabets, neighborhoods, spaces
-from .core.seeds import Seed, State, freeze_state, state_time
+from .core.states import State, _cell_array, _unwrap
 from .simpleprograms import SimpleProgram
 
 
 @dataclass(frozen=True)
-class Trajectory:
-    """One SimpleProgram paired with one compatible Seed realization."""
+class Episode:
+    """One SimpleProgram and the consecutive States produced by its rollout."""
 
     program: SimpleProgram
-    seed: Seed
+    states: tuple[State, ...]
 
     def __post_init__(self) -> None:
         if not isinstance(self.program, SimpleProgram):
-            raise TypeError("Trajectory.program must be a SimpleProgram")
-        if not isinstance(self.seed, Seed):
-            raise TypeError("Trajectory.seed must be a Seed")
+            raise TypeError("Episode.program must be a SimpleProgram")
+        if not isinstance(self.states, tuple) or not all(
+            isinstance(state, State) for state in self.states
+        ):
+            raise TypeError("Episode.states must be a tuple of States")
+        if not self.states:
+            raise ValueError("Episode must contain at least its initial State")
+        if any(
+            later.time != earlier.time + 1
+            for earlier, later in zip(self.states, self.states[1:])
+        ):
+            raise ValueError("Episode States must have consecutive explicit times")
 
-        spatial = tuple(self.program.space.coordinates(self.seed))
-        if len(set(spatial)) != len(spatial):
-            raise ValueError("Space produced duplicate realized coordinates")
-        spatial_rank = len(self.program.space.axes) - 1
+    def to_array(self) -> np.ndarray:
+        """Stack the spatial slices along a leading time axis."""
+
+        array = np.stack([state.as_array() for state in self.states])
+        array.setflags(write=False)
+        return array
+
+
+def validate_state(program: SimpleProgram, state: State) -> None:
+    """Require exactly the realized support and values admitted by a program."""
+
+    if not isinstance(program, SimpleProgram):
+        raise TypeError("program must be a SimpleProgram")
+    if not isinstance(state, State):
+        raise TypeError("state must be a State")
+
+    spatial_rank = len(program.space.axes) - 1
+    values: Iterable[object]
+    if program.space.coordinates is spaces.box_coordinates and state.is_dense:
+        array = state.as_array()
+        if array.ndim != spatial_rank:
+            raise ValueError("dense State rank does not match Space axes")
+        if state.shape != array.shape:
+            raise ValueError("dense State shape must match values.shape")
+        values = (_unwrap(value) for value in array.flat)
+    else:
+        spatial = tuple(program.space.coordinates(state))
         if any(
             not isinstance(item, tuple) or len(item) != spatial_rank
             for item in spatial
         ):
             raise ValueError("realized coordinates do not match Space axes")
-
-        expected = {(self.seed.time, *item) for item in spatial}
-        actual = set(self.seed.values)
+        expected = set(spatial)
+        if len(expected) != len(spatial):
+            raise ValueError("Space produced duplicate realized coordinates")
+        mapping = state.as_mapping()
+        actual = set(mapping)
         if actual != expected:
             missing = len(expected - actual)
             extra = len(actual - expected)
             raise ValueError(
-                "Seed must assign the complete realized Space support "
+                "State must cover the complete realized Space support "
                 f"(missing={missing}, extra={extra})"
             )
-        invalid = [
-            coordinate
-            for coordinate, value in self.seed.values.items()
-            if not alphabets.accepts(self.program.alphabet, value)
-        ]
-        if invalid:
-            raise ValueError(
-                f"Seed values outside Alphabet at {len(invalid)} coordinate(s)"
-            )
+        values = mapping.values()
+
+    invalid = sum(not alphabets.accepts(program.alphabet, value) for value in values)
+    if invalid:
+        raise ValueError(f"State values outside Alphabet at {invalid} coordinate(s)")
 
 
-@dataclass(frozen=True)
-class Episode:
-    """The complete immutable States produced by one rollout."""
-
-    states: tuple[State, ...]
-
-    def __post_init__(self) -> None:
-        frozen_states = tuple(freeze_state(state) for state in self.states)
-        if not frozen_states:
-            raise ValueError("Episode must contain at least its Seed State")
-        times = tuple(state_time(state) for state in frozen_states)
-        if any(later != earlier + 1 for earlier, later in zip(times, times[1:])):
-            raise ValueError("Episode States must have consecutive explicit times")
-        object.__setattr__(self, "states", frozen_states)
-
-
-def _require_complete_state(trajectory: Trajectory, state: State) -> int:
-    time = state_time(state)
-    spatial = tuple(trajectory.program.space.coordinates(trajectory.seed))
-    expected = {(time, *address) for address in spatial}
-    actual = set(state)
-    if actual != expected:
-        missing = len(expected - actual)
-        extra = len(actual - expected)
-        raise ValueError(
-            "State must cover the complete realized Space support "
-            f"(missing={missing}, extra={extra})"
-        )
-    return time
-
-
-def step(trajectory: Trajectory, state: State) -> State:
+def step(program: SimpleProgram, state: State) -> State:
     """Construct one complete new State without altering the source State."""
 
-    if not isinstance(trajectory, Trajectory):
-        raise TypeError("step requires a Trajectory")
-    current = freeze_state(state)
-    time = _require_complete_state(trajectory, current)
-    program = trajectory.program
-    seed = trajectory.seed
-    successor: dict[tuple[object, ...], object] = {}
-
-    for spatial in program.space.coordinates(seed):
-        source = (time, *spatial)
-        addresses = neighborhoods.resolve(program.neighborhood, source, seed)
+    validate_state(program, state)
+    coordinates = tuple(program.space.coordinates(state))
+    cells: list[object] = []
+    for spatial in coordinates:
+        addresses = neighborhoods.resolve(program.neighborhood, spatial, state)
         observed = tuple(
-            spaces.read(program.space, current, address, seed)
-            for address in addresses
+            spaces.read(program.space, state, address) for address in addresses
         )
         value = program.rule(observed)
         if not alphabets.accepts(program.alphabet, value):
-            raise ValueError(f"Rule output at {source!r} is outside Alphabet")
-        successor[(time + 1, *spatial)] = value
+            raise ValueError(f"Rule output at {spatial!r} is outside Alphabet")
+        cells.append(value)
 
-    return freeze_state(successor)
+    if program.space.coordinates is spaces.box_coordinates and state.is_dense:
+        values = _cell_array(cells, state.as_array().shape)
+    else:
+        values = dict(zip(coordinates, cells))
+    return State(
+        time=state.time + 1,
+        shape=state.shape,
+        values=values,
+        relations=state.relations,
+    )
 
 
-def rollout(trajectory: Trajectory, limit: int) -> Episode:
-    """Return the Seed State followed by exactly ``limit`` complete successors."""
+def evolve(program: SimpleProgram, initial: State) -> Iterator[State]:
+    """Validate immediately, then yield the initial State and lazy successors."""
+
+    validate_state(program, initial)
+
+    def states() -> Iterator[State]:
+        state = initial
+        while True:
+            yield state
+            state = step(program, state)
+
+    return states()
+
+
+def rollout(program: SimpleProgram, initial: State, limit: int) -> Episode:
+    """Return the initial State followed by exactly ``limit`` complete successors."""
 
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
         raise ValueError("rollout limit must be a nonnegative integer")
-    if not isinstance(trajectory, Trajectory):
-        raise TypeError("rollout requires a Trajectory")
-
-    states: list[State] = [trajectory.seed.values]
-    for _ in range(limit):
-        states.append(step(trajectory, states[-1]))
-    return Episode(tuple(states))
+    states = tuple(islice(evolve(program, initial), limit + 1))
+    return Episode(program=program, states=states)
 
 
-__all__ = ["Episode", "Trajectory", "rollout", "step"]
+__all__ = ["Episode", "evolve", "rollout", "step", "validate_state"]

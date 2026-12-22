@@ -2,17 +2,41 @@
 
 from __future__ import annotations
 
-from ca import Seed, SimpleProgram, Space, Trajectory, neighborhoods, rollout, seeds, spaces, step
+import pickle
+from collections.abc import Callable
+from itertools import islice
+from types import MappingProxyType
+
+import numpy as np
+import pytest
+
+from ca import (
+    Episode,
+    Fixed,
+    Periodic,
+    Rule,
+    SimpleProgram,
+    Space,
+    State,
+    evolve,
+    neighborhoods,
+    rollout,
+    seeds,
+    spaces,
+    step,
+)
+from ca.core.spaces import Boundary
+from ca.core.states import Coordinate
+from ca.rollout import validate_state
 
 
 def _binary_line(
-    values: tuple[int, ...],
     *,
-    boundary: object,
+    boundary: Boundary,
     neighborhood: object = ((-1,), (0,), (1,)),
-    rule: object,
-) -> Trajectory:
-    program = SimpleProgram(
+    rule: Callable[[tuple[object, ...]], object],
+) -> SimpleProgram:
+    return SimpleProgram(
         space=spaces.cartesian(
             axes=("t", "x"),
             boundary=boundary,
@@ -21,79 +45,98 @@ def _binary_line(
         neighborhood=neighborhood,
         rule=rule,
     )
-    return Trajectory(program, seeds.dense(values))
 
 
-def _any_observed(
-    observed: tuple[object, ...],
-) -> int:
+def _any_observed(observed: tuple[object, ...]) -> int:
     return int(any(observed))
 
 
-def _left_value(
-    observed: tuple[object, ...],
-) -> object:
+def _left_value(observed: tuple[object, ...]) -> object:
     return observed[0]
 
 
 def test_cartesian_rollout_constructs_complete_immutable_slices() -> None:
-    trajectory = _binary_line(
-        (1, 0, 0),
-        boundary=spaces.fixed(0),
-        rule=_any_observed,
+    program = _binary_line(boundary=spaces.fixed(0), rule=_any_observed)
+    initial = seeds.dense((1, 0, 0), relations={"labels": ["a", "b", "c"]})
+    episode = rollout(program, initial, 2)
+
+    assert episode.program is program
+    assert episode.states[0] is initial
+    assert tuple(episode.states[0].as_mapping().items()) == (
+        ((0,), 1),
+        ((1,), 0),
+        ((2,), 0),
     )
+    assert episode.states[1].spacetime_values() == {(1, 0): 1, (1, 1): 1, (1, 2): 0}
+    assert episode.states[2].spacetime_values() == {(2, 0): 1, (2, 1): 1, (2, 2): 1}
+    for state in episode.states:
+        assert state.is_dense
+        assert state.relations == initial.relations
+        assert not state.as_array().flags.writeable
 
-    episode = rollout(trajectory, 2)
-
-    assert tuple(episode.states[0].items()) == (
-        ((0, 0), 1),
-        ((0, 1), 0),
-        ((0, 2), 0),
-    )
-    assert dict(episode.states[1]) == {(1, 0): 1, (1, 1): 1, (1, 2): 0}
-    assert dict(episode.states[2]) == {(2, 0): 1, (2, 1): 1, (2, 2): 1}
-
-    try:
-        episode.states[0][(0, 0)] = 0
-    except TypeError:
-        pass
-    else:
-        raise AssertionError("Episode State was mutable")
-    assert episode.states[0][(0, 0)] == 1
+    array = episode.to_array()
+    assert array.shape == (3, 3)
+    assert array.dtype == np.int64
+    np.testing.assert_array_equal(array, [[1, 0, 0], [1, 1, 0], [1, 1, 1]])
+    assert not array.flags.writeable
+    with pytest.raises(ValueError):
+        array[0, 0] = 0
+    assert initial[(0,)] == 1
 
 
 def test_periodic_and_fixed_boundaries_differ_at_edge() -> None:
+    initial = seeds.dense((0, 0, 1))
     fixed = _binary_line(
-        (0, 0, 1),
-        boundary=spaces.fixed(0),
+        boundary=Fixed(0),
         neighborhood=((-1,),),
         rule=_left_value,
     )
     periodic = _binary_line(
-        (0, 0, 1),
-        boundary=spaces.periodic(),
+        boundary=Periodic(),
         neighborhood=((-1,),),
         rule=_left_value,
     )
 
-    assert step(fixed, fixed.seed.values)[(1, 0)] == 0
-    assert step(periodic, periodic.seed.values)[(1, 0)] == 1
+    assert step(fixed, initial)[(0,)] == 0
+    assert step(periodic, initial)[(0,)] == 1
+    assert spaces.read(periodic.space, initial, (-4,)) == 1
+    assert spaces.read(periodic.space, initial, (3,)) == 0
 
 
-def test_relational_rollout_uses_seed_adjacency() -> None:
+def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
+    state = State(7, (3,), {(0,): 1, (2,): 0})
+    space = spaces.cartesian(("t", "x"), boundary=Fixed(0))
+
+    assert spaces.read(space, state, (0,)) == 1
+    assert spaces.read(space, state, (-1,)) == 0
+    with pytest.raises(ValueError, match="incomplete at a realized coordinate"):
+        spaces.read(space, state, (1,))
+    with pytest.raises(ValueError, match="axes"):
+        spaces.read(space, state, (7, 0))
+    with pytest.raises(KeyError):
+        spaces.read(spaces.cartesian(("t", "x")), state, (3,))
+
+    def normalize(address: Coordinate, current: State) -> Coordinate:
+        assert address == (3,)
+        assert current is state
+        return (0,)
+
+    custom = spaces.cartesian(("t", "x"), boundary=spaces.periodic(normalize))
+    assert spaces.read(custom, state, (3,)) == 1
+    invalid = spaces.cartesian(("t", "x"), boundary=Periodic(lambda a, s: a))
+    with pytest.raises(ValueError, match="normalization"):
+        spaces.read(invalid, state, (3,))
+
+
+def test_relational_rollout_preserves_ordered_adjacency_and_can_resume() -> None:
     program = SimpleProgram(
-        space=Space(
-            axes=("t", "v"),
-            boundary=None,
-            coordinates=spaces.relation_coordinates,
-        ),
+        space=spaces.relational(),
         alphabet=(0, 1),
         neighborhood=neighborhoods.adjacent,
         rule=_any_observed,
     )
-    seed = Seed(
-        shape=("a", "b", "c"),
-        values={(0, "a"): 1, (0, "b"): 0, (0, "c"): 0},
+    initial = seeds.relational(
+        values={"a": 1, ("b",): 0, "c": 0},
         relations={
             "adjacent": {
                 "a": ("b",),
@@ -101,46 +144,178 @@ def test_relational_rollout_uses_seed_adjacency() -> None:
                 "c": ("b",),
             }
         },
+        time=4,
     )
+    episode = rollout(program, initial, 1)
+    later = episode.states[-1]
 
-    episode = rollout(Trajectory(program, seed), 1)
+    assert not later.is_dense
+    assert isinstance(later.values, MappingProxyType)
+    assert later.time == 5
+    assert later.shape == initial.shape
+    assert later.relations == initial.relations
+    assert later.as_mapping() == {("a",): 0, ("b",): 1, ("c",): 0}
+    restored = pickle.loads(pickle.dumps(episode))
+    assert restored == episode
+    resumed = rollout(restored.program, restored.states[-1], limit=2)
+    assert resumed.states == rollout(program, initial, 3).states[1:]
+    with pytest.raises(ValueError):
+        episode.to_array()
 
-    assert dict(episode.states[1]) == {
-        (1, "a"): 0,
-        (1, "b"): 1,
-        (1, "c"): 0,
-    }
+
+def test_scalar_cartesian_states_have_one_empty_spatial_coordinate() -> None:
+    space = Space(axes=("t",), boundary=None, coordinates=spaces.box_coordinates)
+    program = SimpleProgram(space, (0, 1), ((),), lambda observed: int(not observed[0]))
+    initial = State(time=0, shape=(), values=np.array(1))
+
+    assert seeds.dense(1) == initial
+    assert spaces.box_coordinates(initial) == ((),)
+    assert spaces.box_wrap((), initial) == ()
+    assert () in initial
+    assert initial[()] == 1
+    assert initial.spacetime_values() == {(0,): 1}
+    mapped = State(0, (), {(): 1})
+    assert mapped == initial
+    assert mapped.as_array().shape == ()
+    for state in (initial, mapped):
+        episode = rollout(program, state, 3)
+        assert episode.to_array().shape == (4,)
+        assert episode.to_array().tolist() == [1, 0, 1, 0]
+        assert episode.states[-1].is_dense == state.is_dense
+
+
+def test_multidimensional_step_keeps_box_order_and_spatial_axes() -> None:
+    program = SimpleProgram(
+        space=spaces.cartesian(("t", "y", "x"), boundary=Periodic()),
+        alphabet=lambda value: type(value) is int,
+        neighborhood=((-1, 1),),
+        rule=_left_value,
+    )
+    initial = seeds.dense([[0, 1, 2], [3, 4, 5]], time=-1)
+    episode = rollout(program, initial, 1)
+
+    assert episode.to_array().shape == (2, 2, 3)
+    assert episode.states[1].time == 0
+    assert episode.states[1].as_array().tolist() == [[4, 5, 3], [1, 2, 0]]
+    mapped = State(-1, initial.shape, initial.as_mapping())
+    successor = step(program, mapped)
+    assert not successor.is_dense
+    assert successor == episode.states[1]
+
+
+def test_custom_support_is_validated_and_uses_mapping_successors() -> None:
+    state = seeds.dense([1, 0])
+    custom = Space(("t", "x"), None, lambda current: ((1,), (0,)))
+    program = SimpleProgram(custom, (0, 1), neighborhoods.current, _left_value)
+    successor = step(program, state)
+    assert not successor.is_dense
+    assert tuple(successor.as_mapping().items()) == (((1,), 0), ((0,), 1))
+
+    duplicate = Space(("t", "x"), None, lambda current: ((0,), (0,)))
+    wrong_rank = Space(("t", "x"), None, lambda current: ((0, 0),))
+    for space, message in ((duplicate, "duplicate"), (wrong_rank, "axes")):
+        invalid = SimpleProgram(space, (0, 1), neighborhoods.current, _left_value)
+        with pytest.raises(ValueError, match=message):
+            validate_state(invalid, state)
+
+
+def test_dense_successors_preserve_native_values_and_use_scalar_rules() -> None:
+    def unused_hook(*args: object) -> np.ndarray:
+        raise AssertionError("the vectorized hook was invoked")
+
+    program = SimpleProgram(
+        space=spaces.cartesian(("t", "x")),
+        alphabet=(0, 1),
+        neighborhood=neighborhoods.current,
+        rule=Rule("identity", _left_value, vectorized=unused_hook),
+    )
+    for dtype in (np.bool_, np.int64, np.uint8, np.float32, np.float64):
+        initial = seeds.from_array(np.array([0, 1], dtype=dtype))
+        later = step(program, initial)
+        assert later.is_dense
+        assert later.as_array().dtype == dtype
+        assert later.as_mapping() == initial.as_mapping()
+
+
+def test_dense_successors_preserve_mixed_symbols_and_tuple_cells() -> None:
+    program = SimpleProgram(
+        space=spaces.cartesian(("t", "x")),
+        alphabet=lambda value: True,
+        neighborhood=neighborhoods.current,
+        rule=lambda observed: "on" if observed[0] else 0,
+    )
+    initial = seeds.dense((0, 1))
+    mixed = step(program, initial)
+    assert mixed.as_array().dtype == object
+    assert mixed.as_mapping() == {(0,): 0, (1,): "on"}
+    pairs = SimpleProgram(
+        program.space, program.alphabet, ((0,), (0,)), lambda observed: observed
+    )
+    later = step(pairs, initial)
+    assert later.shape == (2,)
+    assert later.as_array().dtype == object
+    assert later.as_mapping() == {(0,): (0, 0), (1,): (1, 1)}
+    assert not later.as_array().flags.writeable
 
 
 def test_rule_output_outside_alphabet_is_rejected() -> None:
-    def invalid_rule(
-        observed: tuple[object, ...],
-    ) -> int:
-        del observed
-        return 2
+    program = _binary_line(boundary=Fixed(0), rule=lambda observed: 2)
+    with pytest.raises(ValueError, match="Rule output.*outside Alphabet"):
+        step(program, seeds.dense((0, 1, 0)))
 
-    trajectory = _binary_line(
-        (0, 1, 0),
-        boundary=spaces.fixed(0),
-        rule=invalid_rule,
+
+def test_zero_limit_preserves_the_initial_state_and_still_validates_it() -> None:
+    program = _binary_line(boundary=Fixed(0), rule=_any_observed)
+    initial = seeds.dense((1, 0, 1))
+    episode = rollout(program, initial, 0)
+
+    assert episode.states == (initial,)
+    assert episode.states[0] is initial
+    with pytest.raises(ValueError, match="outside Alphabet"):
+        rollout(program, seeds.dense((2,)), 0)
+    for limit in (-1, True, 1.5):
+        with pytest.raises(ValueError, match="nonnegative integer"):
+            rollout(program, initial, limit)  # type: ignore[arg-type]
+
+
+def test_evolve_validates_immediately_and_only_steps_on_demand() -> None:
+    calls: list[tuple[object, ...]] = []
+
+    def record(observed: tuple[object, ...]) -> int:
+        calls.append(observed)
+        return int(not observed[0])
+
+    program = _binary_line(boundary=None, neighborhood=((0,),), rule=record)
+    with pytest.raises(ValueError, match="outside Alphabet"):
+        evolve(program, seeds.dense([2]))
+    with pytest.raises(TypeError, match="SimpleProgram"):
+        evolve(None, seeds.dense([0]))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="State"):
+        evolve(program, {})  # type: ignore[arg-type]
+
+    initial = seeds.dense([1], time=3)
+    stream = evolve(program, initial)
+    assert iter(stream) is stream
+    assert next(stream) is initial
+    assert not calls
+    assert tuple(islice(stream, 3)) == (
+        seeds.dense([0], time=4),
+        seeds.dense([1], time=5),
+        seeds.dense([0], time=6),
     )
-
-    try:
-        step(trajectory, trajectory.seed.values)
-    except ValueError as error:
-        assert "outside Alphabet" in str(error)
-    else:
-        raise AssertionError("Alphabet-invalid Rule output was accepted")
+    assert calls == [(1,), (0,), (1,)]
 
 
-def test_zero_limit_returns_only_seed_state() -> None:
-    trajectory = _binary_line(
-        (1, 0, 1),
-        boundary=spaces.fixed(0),
-        rule=_any_observed,
-    )
-
-    episode = rollout(trajectory, 0)
-
-    assert len(episode.states) == 1
-    assert episode.states[0] == trajectory.seed.values
+def test_episode_requires_a_program_and_nonempty_consecutive_states() -> None:
+    program = _binary_line(boundary=Fixed(0), rule=_any_observed)
+    initial = seeds.dense([1])
+    with pytest.raises(TypeError, match="SimpleProgram"):
+        Episode(None, (initial,))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="at least"):
+        Episode(program, ())
+    with pytest.raises(TypeError, match="tuple"):
+        Episode(program, [initial])  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="State"):
+        Episode(program, ({},))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="consecutive"):
+        Episode(program, (initial, seeds.dense([0], time=2)))

@@ -3,43 +3,46 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from itertools import product
 from math import ceil
 
 from ..utils import selector
-from .seeds import Coordinate, Seed
+from .states import Coordinate, State
 
 
-def current(source: Coordinate, seed: Seed) -> tuple[Coordinate, ...]:
+def current(source: Coordinate, state: State) -> tuple[Coordinate, ...]:
     """Return the spatial source as a one-address Neighborhood."""
 
-    del seed
+    del state
     return (source,)
 
 
-def relation(
-    name: str,
-) -> Callable[[Coordinate, Seed], tuple[Coordinate, ...]]:
-    """Return a Neighborhood that follows one ordered Seed relation."""
+@dataclass(frozen=True)
+class _Relation:
+    """A named selector that can travel with a pickled SimpleProgram."""
 
-    if not isinstance(name, str) or not name:
-        raise ValueError("relation name must be a nonempty string")
+    name: str
 
-    def resolve_relation(source: Coordinate, seed: Seed) -> tuple[Coordinate, ...]:
+    @property
+    def __name__(self) -> str:
+        return f"select_{self.name}"
+
+    def __call__(self, source: Coordinate, state: State) -> tuple[Coordinate, ...]:
         if len(source) != 1:
             raise ValueError(
                 "relation Neighborhoods require spatial coordinates shaped as (address,)"
             )
-        relation_data = seed.relations.get(name)
+        relation_data = state.relations.get(self.name)
         if not isinstance(relation_data, Mapping):
-            raise ValueError(f"Seed does not supply relation {name!r}")
+            raise ValueError(f"State does not supply relation {self.name!r}")
 
         vertices = {
-            coordinate[1] for coordinate in seed.values if len(coordinate) == 2
+            coordinate[0] for coordinate in state.as_mapping() if len(coordinate) == 1
         }
         if set(relation_data) != vertices:
             raise ValueError(
-                f"relation {name!r} must define every realized address exactly once"
+                f"relation {self.name!r} must define every realized address exactly once"
             )
 
         selected = selector.follow_relation(source, relation_data)
@@ -50,12 +53,20 @@ def relation(
         )
         if missing:
             raise ValueError(
-                f"relation {name!r} targets {len(missing)} address(es) outside Seed support"
+                f"relation {self.name!r} targets {len(missing)} address(es) "
+                "outside State support"
             )
         return selected
 
-    resolve_relation.__name__ = f"select_{name}"
-    return resolve_relation
+
+def relation(
+    name: str,
+) -> Callable[[Coordinate, State], tuple[Coordinate, ...]]:
+    """Return a Neighborhood that follows one ordered State relation."""
+
+    if not isinstance(name, str) or not name:
+        raise ValueError("relation name must be a nonempty string")
+    return _Relation(name)
 
 
 adjacent = relation("adjacent")
@@ -101,14 +112,13 @@ def shell(
 
 def resolve(
     neighborhood: object,
-    source: Coordinate,
-    seed: Seed,
+    spatial_source: Coordinate,
+    state: State,
 ) -> tuple[Coordinate, ...]:
     """Resolve one definite Neighborhood into ordered read addresses."""
 
-    spatial_source = source[1:]
     if callable(neighborhood):
-        spatial = tuple(neighborhood(spatial_source, seed))
+        spatial = tuple(neighborhood(spatial_source, state))
     elif isinstance(neighborhood, tuple):
         spatial = selector.translate(spatial_source, neighborhood)
     else:
@@ -119,7 +129,7 @@ def resolve(
         for address in spatial
     ):
         raise ValueError("Neighborhood returned a spatial address with the wrong rank")
-    return tuple((source[0], *address) for address in spatial)
+    return spatial
 
 
 __all__ = ["adjacent", "ball", "current", "relation", "resolve", "shell"]

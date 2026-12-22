@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import numpy as np
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -14,12 +16,15 @@ class Rule:
     function: Callable[..., object]
     parameters: tuple[object, ...] = ()
     index: object | None = None
+    vectorized: Callable[..., np.ndarray] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("Rule name must be nonempty")
         if not callable(self.function):
             raise TypeError("Rule function must be callable")
+        if self.vectorized is not None and not callable(self.vectorized):
+            raise TypeError("Rule vectorized hook must be callable")
         object.__setattr__(self, "parameters", tuple(self.parameters))
 
     @property

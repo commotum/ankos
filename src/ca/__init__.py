@@ -1,24 +1,24 @@
 """Primitive, coordinate-first simple-program values."""
 
 from . import catalog, simpleprograms
-from .core import alphabets, neighborhoods, rules, seeds, spaces
-from .core.rules import Rule
-from .core.seeds import Seed
-from .core.spaces import Space
-from .rollout import Episode, Trajectory, rollout, step
+from .core import Fixed, Periodic, Rule, Space, State
+from .core import alphabets, neighborhoods, rules, seeds, spaces, states
+from .rollout import Episode, evolve, rollout, step
 from .simpleprograms import SimpleProgram
 from .utils import selector
 
 
 __all__ = [
     "Episode",
+    "Fixed",
+    "Periodic",
     "Rule",
-    "Seed",
     "SimpleProgram",
     "Space",
-    "Trajectory",
+    "State",
     "alphabets",
     "catalog",
+    "evolve",
     "neighborhoods",
     "rollout",
     "rules",
@@ -26,5 +26,6 @@ __all__ = [
     "selector",
     "simpleprograms",
     "spaces",
+    "states",
     "step",
 ]

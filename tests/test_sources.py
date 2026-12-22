@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
-from ca import Seed, SimpleProgram, Space, Trajectory, rollout, seeds, spaces
+from ca import Episode, SimpleProgram, Space, State, rollout, seeds, spaces
 
 
 def spaces_source() -> Iterator[Space]:
@@ -33,7 +33,7 @@ def neighborhoods_source(space: Space) -> Iterator[tuple[tuple[int, ...], ...]]:
 def rules_source(
     alphabet: tuple[int, ...],
     neighborhood: tuple[tuple[int, ...], ...],
-) -> Iterator[object]:
+) -> Iterator[Callable[[tuple[object, ...]], object]]:
     del alphabet, neighborhood
 
     def first(observed: tuple[object, ...]) -> object:
@@ -54,7 +54,7 @@ def programs_source() -> Iterator[SimpleProgram]:
                     yield SimpleProgram(space, alphabet, neighborhood, rule)
 
 
-def seeds_source() -> Iterator[Seed]:
+def seeds_source() -> Iterator[State]:
     yield seeds.dense((0, 1, 0))
     yield seeds.dense((0, 0, 1, 0, 0))
     yield seeds.dense((0, 2, 0))
@@ -71,39 +71,39 @@ def test_plain_sources_yield_fully_selected_values() -> None:
     assert all(program.neighborhood for program in programs)
 
 
-def test_seed_compatibility_is_decided_when_trajectory_is_formed() -> None:
+def test_initial_state_compatibility_is_decided_at_rollout() -> None:
     programs = tuple(programs_source())
     seeds = tuple(seeds_source())
     binary_program = next(
         program for program in programs if program.alphabet == (0, 1)
     )
 
-    compatible = Trajectory(binary_program, seeds[0])
-    assert len(rollout(compatible, 1).states) == 2
+    compatible = rollout(binary_program, seeds[0], 1)
+    assert len(compatible.states) == 2
 
     try:
-        Trajectory(binary_program, seeds[2])
+        rollout(binary_program, seeds[2], 0)
     except ValueError as error:
         assert "outside Alphabet" in str(error)
     else:
-        raise AssertionError("an incompatible independently generated Seed was accepted")
+        raise AssertionError("an incompatible initial State was accepted")
 
     ternary_program = next(
         program for program in programs if program.alphabet == (0, 1, 2)
     )
-    assert Trajectory(ternary_program, seeds[2]).seed is seeds[2]
+    assert rollout(ternary_program, seeds[2], 0).states[0] is seeds[2]
 
 
-def test_explicit_loops_are_enough_to_form_compatible_trajectories() -> None:
-    trajectories: list[Trajectory] = []
+def test_explicit_loops_are_enough_to_produce_episodes() -> None:
+    episodes: list[Episode] = []
     rejected = 0
     for program in programs_source():
         for seed in seeds_source():
             try:
-                trajectories.append(Trajectory(program, seed))
+                episodes.append(rollout(program, seed, 1))
             except ValueError:
                 rejected += 1
 
-    assert trajectories
-    assert rejected
-    assert {trajectory.seed.shape for trajectory in trajectories} == {(3,), (5,)}
+    assert len(episodes) == 40
+    assert rejected == 8
+    assert {episode.states[0].shape for episode in episodes} == {(3,), (5,)}

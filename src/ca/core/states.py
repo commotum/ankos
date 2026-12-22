@@ -54,16 +54,42 @@ def _box_shape(shape: object) -> tuple[int, ...]:
     return shape
 
 
-def _cell_array(cells: list[object], shape: tuple[int, ...]) -> np.ndarray:
-    """Pack cells in box order without coercing symbols or expanding tuples."""
+def _numeric_cells(
+    cells: list[object], dtype: np.dtype | None
+) -> np.ndarray | None:
+    """Keep a native dtype only when it represents every output exactly."""
 
     kind = type(cells[0])
-    if kind in (bool, int, float) and all(type(cell) is kind for cell in cells):
-        dtype = {bool: np.bool_, int: np.int64, float: np.float64}[kind]
-        array = np.array(cells, dtype=dtype).reshape(shape)
-    else:
-        items = (_freeze(cell) for cell in cells)
-        array = np.fromiter(items, dtype=object, count=len(cells)).reshape(shape)
+    if dtype is None or dtype.kind not in "biufc":
+        if kind not in (bool, int, float):
+            return None
+        dtype = np.dtype(np.int64 if kind is int else kind)
+    if type(dtype.type(0).item()) is not kind or any(
+        type(cell) is not kind for cell in cells
+    ):
+        return None
+    try:
+        with np.errstate(over="raise"):
+            array = np.array(cells, dtype=dtype)
+    except (OverflowError, FloatingPointError):
+        return None
+    if dtype.kind in "fc" and not np.array_equal(array, cells, equal_nan=True):
+        return None
+    return array
+
+
+def _cell_array(
+    cells: list[object],
+    shape: tuple[int, ...],
+    *,
+    dtype: np.dtype | None = None,
+) -> np.ndarray:
+    """Pack cells in box order without coercing symbols or expanding tuples."""
+
+    array = _numeric_cells(cells, dtype)
+    if array is None:
+        array = np.fromiter(map(_freeze, cells), dtype=object, count=len(cells))
+    array = array.reshape(shape)
     array.setflags(write=False)
     return array
 

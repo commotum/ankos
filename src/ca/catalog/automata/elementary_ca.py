@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 
-from ...core import spaces as space_values
 from ...core import seeds as seed_values
+from ...core import spaces as space_values
 from ...core.rules import Rule
-from ...core.seeds import Seed
 from ...core.spaces import Space
+from ...core.states import State
 from ...simpleprograms import SimpleProgram
 
 
@@ -85,7 +85,7 @@ def programs(
             yield program(number, space=selected_space)
 
 
-def centered_seed(width: int) -> Seed:
+def centered_seed(width: int) -> State:
     """Return one black cell centered in an explicitly sized white row."""
 
     if (
@@ -94,13 +94,13 @@ def centered_seed(width: int) -> Seed:
         or width <= 0
         or width % 2 == 0
     ):
-        raise ValueError("centered ECA Seed width must be a positive odd integer")
+        raise ValueError("centered ECA seed width must be a positive odd integer")
     center = width // 2
     return seed_values.dense([int(x == center) for x in range(width)])
 
 
-def centered_seeds(widths: Iterable[int]) -> Iterator[Seed]:
-    """Yield centered single-cell Seeds for explicit widths."""
+def centered_seeds(widths: Iterable[int]) -> Iterator[State]:
+    """Yield centered single-cell States for explicit widths."""
 
     for width in widths:
         yield centered_seed(width)

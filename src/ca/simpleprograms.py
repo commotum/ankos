@@ -6,12 +6,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .core import alphabets
-from .core.spaces import Space
+from .core.spaces import Fixed, Space
 
 
 @dataclass(frozen=True)
 class SimpleProgram:
-    """One definite reusable dynamics, independent of Seed."""
+    """One definite reusable dynamics, independent of the initial State."""
 
     space: Space
     alphabet: object
@@ -34,11 +34,8 @@ class SimpleProgram:
             raise TypeError("Rule must be callable")
 
         boundary = self.space.boundary
-        if (
-            isinstance(boundary, tuple)
-            and len(boundary) == 2
-            and boundary[0] == "fixed"
-            and not alphabets.accepts(self.alphabet, boundary[1])
+        if isinstance(boundary, Fixed) and not alphabets.accepts(
+            self.alphabet, boundary.value
         ):
             raise ValueError("fixed boundary value is not admitted by Alphabet")
 

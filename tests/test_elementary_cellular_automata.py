@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import pickle
-from collections.abc import Mapping
 
-from ca import Trajectory, rollout, seeds, spaces
+import numpy as np
+
+from ca import State, rollout, seeds, spaces
 from ca.catalog.automata import elementary_ca as eca
 
 
-def _row(
-    state: Mapping[tuple[object, ...], object],
-    time: int,
-    width: int,
-) -> tuple[object, ...]:
-    return tuple(state[(time, x)] for x in range(width))
+def _row(state: State, width: int) -> tuple[object, ...]:
+    return tuple(state[(x,)] for x in range(width))
 
 
 def test_rule_30_uses_wolfram_left_self_right_numbering() -> None:
@@ -43,14 +40,34 @@ def test_rule_30_uses_wolfram_left_self_right_numbering() -> None:
 
 def test_rule_30_rollout_and_seed_width_remain_independent() -> None:
     program = eca.program(30)
-    episode = rollout(Trajectory(program, eca.centered_seed(7)), limit=2)
+    initial, wider = eca.centered_seeds((7, 9))
+    episode = rollout(program, initial, limit=2)
 
-    assert _row(episode.states[0], 0, 7) == (0, 0, 0, 1, 0, 0, 0)
-    assert _row(episode.states[1], 1, 7) == (0, 0, 1, 1, 1, 0, 0)
-    assert _row(episode.states[2], 2, 7) == (0, 1, 1, 0, 0, 1, 0)
+    assert episode.program is program
+    assert episode.states[0] is initial
+    assert tuple(state.time for state in episode.states) == (0, 1, 2)
+    assert _row(episode.states[0], 7) == (0, 0, 0, 1, 0, 0, 0)
+    assert _row(episode.states[1], 7) == (0, 0, 1, 1, 1, 0, 0)
+    assert _row(episode.states[2], 7) == (0, 1, 1, 0, 0, 1, 0)
+    assert rollout(program, wider, 2).to_array().shape == (3, 9)
 
-    wider = Trajectory(program, eca.centered_seed(9))
-    assert wider.seed.shape == (9,)
+    restored = pickle.loads(pickle.dumps(episode))
+    assert restored == episode
+    assert all(not state.values.flags.writeable for state in restored.states)
+
+
+def test_rollout_can_resume_at_any_intermediate_state() -> None:
+    program = eca.program(30)
+    initial = seeds.dense([0, 0, 1, 0, 0], time=7)
+    episode = rollout(program, initial, limit=5)
+
+    for index, state in enumerate(episode.states[:-2]):
+        resumed = rollout(episode.program, state, limit=2)
+        assert resumed.states[0] is state
+        assert resumed.states == episode.states[index:index + 3]
+        np.testing.assert_array_equal(
+            resumed.to_array(), episode.to_array()[index:index + 3]
+        )
 
 
 def test_boundary_choice_changes_edge_reads_without_changing_seed() -> None:
@@ -67,13 +84,11 @@ def test_boundary_choice_changes_edge_reads_without_changing_seed() -> None:
         axes=("t", "x"),
         boundary=spaces.periodic(),
     )
-    fixed = rollout(Trajectory(eca.program(90), seed), limit=1)
-    periodic = rollout(
-        Trajectory(eca.program(90, space=wrapped), seed),
-        limit=1,
-    )
+    fixed = rollout(eca.program(90), seed, limit=1)
+    periodic = rollout(eca.program(90, space=wrapped), seed, limit=1)
     one = rollout(
-        Trajectory(eca.program(90, space=fixed_one), seeds.dense((0,) * 5)),
+        eca.program(90, space=fixed_one),
+        seeds.dense((0,) * 5),
         limit=1,
     )
 
@@ -85,6 +100,6 @@ def test_boundary_choice_changes_edge_reads_without_changing_seed() -> None:
         eca.program(90, space=fixed_one),
         eca.program(90, space=wrapped),
     )
-    assert _row(fixed.states[1], 1, 5) == (0, 1, 0, 0, 0)
-    assert _row(periodic.states[1], 1, 5) == (0, 1, 0, 0, 1)
-    assert _row(one.states[1], 1, 5) == (1, 0, 0, 0, 1)
+    assert _row(fixed.states[1], 5) == (0, 1, 0, 0, 0)
+    assert _row(periodic.states[1], 5) == (0, 1, 0, 0, 1)
+    assert _row(one.states[1], 5) == (1, 0, 0, 0, 1)
