@@ -46,14 +46,10 @@ class _Relation:
             )
 
         selected = selector.follow_relation(source, relation_data)
-        missing = tuple(
-            coordinate[0]
-            for coordinate in selected
-            if coordinate[0] not in vertices
-        )
+        missing = sum(coordinate[0] not in vertices for coordinate in selected)
         if missing:
             raise ValueError(
-                f"relation {self.name!r} targets {len(missing)} address(es) "
+                f"relation {self.name!r} targets {missing} address(es) "
                 "outside State support"
             )
         return selected

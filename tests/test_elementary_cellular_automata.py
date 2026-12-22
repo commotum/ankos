@@ -64,9 +64,9 @@ def test_rollout_can_resume_at_any_intermediate_state() -> None:
     for index, state in enumerate(episode.states[:-2]):
         resumed = rollout(episode.program, state, limit=2)
         assert resumed.states[0] is state
-        assert resumed.states == episode.states[index:index + 3]
+        assert resumed.states == episode.states[index : index + 3]
         np.testing.assert_array_equal(
-            resumed.to_array(), episode.to_array()[index:index + 3]
+            resumed.to_array(), episode.to_array()[index : index + 3]
         )
 
 

@@ -11,7 +11,7 @@ from .core.spaces import Fixed, Space
 
 @dataclass(frozen=True)
 class SimpleProgram:
-    """One definite reusable dynamics, independent of the initial State."""
+    """A reusable set of dynamics independent of the initial State."""
 
     space: Space
     alphabet: object

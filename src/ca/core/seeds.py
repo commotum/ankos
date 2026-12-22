@@ -7,7 +7,7 @@ from types import MappingProxyType
 
 import numpy as np
 
-from .states import Coordinate, State, _cell_array
+from .states import Coordinate, State, _cell_array, _unwrap
 
 
 _NO_RELATIONS: Mapping[str, object] = MappingProxyType({})
@@ -19,7 +19,11 @@ def dense(
     time: int = 0,
     relations: Mapping[str, object] = _NO_RELATIONS,
 ) -> State:
-    """Build a rectangular State from nested lists, tuples, or an array."""
+    """Build a rectangular State from nested lists, tuples, or an array.
+
+    Each nested sequence describes an axis. For tuple-valued cells, supply
+    an object array with the desired spatial shape.
+    """
 
     if isinstance(values, np.ndarray):
         return from_array(values, time=time, relations=relations)
@@ -34,7 +38,7 @@ def dense(
             if len(set(child_shapes)) != 1:
                 raise ValueError("dense State values must form a rectangular shape")
             return (len(value), *child_shapes[0])
-        cells.append(value)
+        cells.append(_unwrap(value))
         return ()
 
     shape = visit(values)

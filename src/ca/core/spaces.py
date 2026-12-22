@@ -66,7 +66,9 @@ class Space:
             raise ValueError("Space axes must begin with explicit time axis 't'")
         if len(set(axes)) != len(axes):
             raise ValueError("Space axes must be unique")
-        if self.boundary is not None and not isinstance(self.boundary, (Fixed, Periodic)):
+        if self.boundary is not None and not isinstance(
+            self.boundary, (Fixed, Periodic)
+        ):
             raise TypeError("Space boundary must be Fixed, Periodic, or None")
         if not callable(self.coordinates):
             raise TypeError("Space coordinates must be callable")

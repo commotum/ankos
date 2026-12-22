@@ -138,9 +138,9 @@ class State:
                 raise ValueError("a State must contain at least one coordinate")
             if any(not isinstance(key, tuple) for key in values):
                 raise ValueError("State coordinates must be tuples")
-            values = MappingProxyType({
-                key: _freeze(item) for key, item in values.items()
-            })
+            values = MappingProxyType(
+                {key: _freeze(item) for key, item in values.items()}
+            )
         else:
             raise TypeError("State values must be an ndarray or mapping")
         object.__setattr__(self, "values", values)
@@ -193,17 +193,19 @@ class State:
         if isinstance(self.values, Mapping):
             return self.values
         coordinates = product(*(range(size) for size in self.values.shape))
-        return MappingProxyType({
-            coordinate: _unwrap(self.values[coordinate]) for coordinate in coordinates
-        })
+        return MappingProxyType(
+            {coordinate: _unwrap(self.values[coordinate]) for coordinate in coordinates}
+        )
 
     def spacetime_values(self) -> Mapping[Coordinate, object]:
         """Return values keyed by explicit time and spatial coordinate."""
 
-        return MappingProxyType({
-            (self.time, *coordinate): value
-            for coordinate, value in self.as_mapping().items()
-        })
+        return MappingProxyType(
+            {
+                (self.time, *coordinate): value
+                for coordinate, value in self.as_mapping().items()
+            }
+        )
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, State):

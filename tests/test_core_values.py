@@ -146,6 +146,8 @@ def test_read_only_object_storage_can_still_contain_mutable_cells() -> None:
 def test_dense_builder_preserves_scalar_types_and_rectangular_shape() -> None:
     assert seeds.dense([True, False]).as_array().dtype == np.bool_
     assert seeds.dense(((1, 2), (3, 4))).as_array().dtype == np.int64
+    assert seeds.dense([(1, 2), (3, 4)]).shape == (2, 2)
+    assert seeds.dense(np.int64(1)).as_array().dtype == np.int64
     assert seeds.dense([[1.0], [2.0]]).as_array().dtype == np.float64
     assert seeds.dense(["a", "b"]).as_array().dtype == object
     mixed = seeds.dense([True, 1, 0.5, "a", {"x": [1]}])

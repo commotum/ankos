@@ -91,6 +91,7 @@ def step(program: SimpleProgram, state: State) -> State:
 
     validate_state(program, state)
     coordinates = tuple(program.space.coordinates(state))
+    dense = program.space.coordinates is spaces.box_coordinates and state.is_dense
     cells: list[object] = []
     for spatial in coordinates:
         addresses = neighborhoods.resolve(program.neighborhood, spatial, state)
@@ -100,10 +101,10 @@ def step(program: SimpleProgram, state: State) -> State:
         value = program.rule(observed)
         if not alphabets.accepts(program.alphabet, value):
             raise ValueError(f"Rule output at {spatial!r} is outside Alphabet")
-        cells.append(value)
+        cells.append(_unwrap(value) if dense else value)
 
     values: np.ndarray | Mapping[Coordinate, object]
-    if program.space.coordinates is spaces.box_coordinates and state.is_dense:
+    if dense:
         array = state.as_array()
         values = _cell_array(cells, array.shape, dtype=array.dtype)
     else:
