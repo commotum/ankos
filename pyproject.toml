@@ -4,7 +4,9 @@ version = "0.2.0"
 description = "A small coordinate-first kernel for simple programs"
 readme = "README-V2.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "numpy>=2.2.6",
+]
 
 [dependency-groups]
 dev = [
