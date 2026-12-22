@@ -2,163 +2,75 @@
 
 ## Definition
 
-A Space is one definite law for coordinates and boundaries.
+`Space(axes, boundary, coordinates)` is a frozen record. It defines how to
+enumerate spatial coordinates and resolve exterior reads.
 
-It answers three questions:
+- `axes: tuple[str, ...]` has unique names and begins with `"t"`.
+- `boundary: Boundary` selects the exterior-read law.
+- `coordinates(state)` returns the ordered tuple of realized spatial addresses.
 
-1. Which coordinate axes does this program use?
-2. How are the spatial addresses realized by a Seed enumerated?
-3. What happens when a Neighborhood reads beyond the realized support?
+A [State](STATES.md) supplies the concrete shape and stores time once. A
+spatial address has rank `len(space.axes) - 1`.
 
-A Space does not classify the world as a line, grid, tape, graph, tiling, or
-field. Those may be useful descriptions in prose, but the runtime needs only
-coordinates and the functions that interpret them.
+| `space.axes` | Spatial address | Key in `state.spacetime_values()` |
+| --- | --- | --- |
+| `("t",)` | `()` | `(t,)` |
+| `("t", "x")` | `(x,)` | `(t, x)` |
+| `("t", "x", "y")` | `(x, y)` | `(t, x, y)` |
+| `("t", "v")` | `(v,)` | `(t, v)` |
 
-## Minimal value
+## Constructors
 
-The initial implementation can be a small frozen record:
+```text
+spaces.cartesian(axes, *, boundary=None) -> Space
+spaces.relational(axes=("t", "v"), *, boundary=None) -> Space
+```
+
+`spaces.cartesian` uses `spaces.box_coordinates(state)`. It enumerates the
+zero-based box given by `state.shape`, with the last axis varying fastest.
+
+`spaces.relational` uses `spaces.relation_coordinates(state)`. It returns
+`(address,)` for each address in the shape tuple or each key in a shape
+mapping, in order. Support must be nonempty and unique. Use one spatial
+axis for this enumeration.
 
 ```python
-@dataclass(frozen=True)
-class Space:
-    axes: tuple[str, ...]
-    boundary: object
-    coordinates: object
+from ca import Fixed, Periodic, seeds, spaces
+
+line = spaces.cartesian(("t", "x"), boundary=Fixed(0))
+ring = spaces.cartesian(("t", "x"), boundary=Periodic())
+row = seeds.dense([0, 0, 1])
+assert line.coordinates(row) == ((0,), (1,), (2,))
+assert spaces.read(line, row, (-1,)) == 0
+assert spaces.read(ring, row, (-1,)) == 1
+
+vertices = spaces.relational()
+state = seeds.relational({"b": 0, "a": 1}, {})
+assert vertices.coordinates(state) == (("b",), ("a",))
 ```
-
-- `axes` names the coordinate components and always begins with `"t"`.
-- `coordinates(seed)` enumerates the Seed's realized spatial addresses, without
-  their time component.
-- `boundary` is one selected exterior-read law, including any resolution it
-  requires.
-
-There is no descriptive `extent` string: concrete extent is already supplied
-by Seed and behavior is supplied by `coordinates`. There is also no separate
-`normalize` field that must be kept consistent with `boundary`. A periodic
-boundary is itself responsible for wrapping an exterior address.
-
-The record is intentionally small. Generic constructors cover common cases:
-
-```python
-finite_1d = spaces.cartesian(
-    axes=("t", "x"),
-    boundary=spaces.fixed(0),
-)
-
-periodic_2d = spaces.cartesian(
-    axes=("t", "x", "y"),
-    boundary=spaces.periodic(),
-)
-```
-
-These are ordinary functions returning definite Space values, not semantic
-`LineSpace` or `GridSpace` classes.
-
-## Coordinate forms
-
-```text
-axes                 full coordinate
--------------------  ------------------------
-("t",)               (t,)
-("t", "x")           (t, x)
-("t", "x", "y")      (t, x, y)
-("t", "x", "y", "z") (t, x, y, z)
-("t", "v")           (t, v)
-```
-
-`v` may be any stable address admitted by the Seed. A relation-driven setup
-can therefore use `(t, v)` plus plain relation mappings supplied by the Seed.
-No `GraphSpace`, `Vertex`, or `Edge` runtime classes are required.
-
-Irregular tilings work the same way. Addresses may be integer pairs, axial
-coordinates, or opaque stable labels. Neighborhood decides which addresses
-are adjacent; Space only states how those addresses exist and how boundary
-reads resolve.
-
-## Explicit time
-
-Time is part of every address, not metadata outside the State. A State contains
-coordinates from exactly one time. Execution maps:
-
-```text
-{(t, ...): value} -> {(t+1, ...): value}
-```
-
-The earlier coordinates remain unchanged and available in the Episode.
-
-## Shape and support belong to Seed
-
-Space defines how a shape is interpreted, but does not choose its concrete
-size. For the same t+1D Space, different Seeds might realize lengths 5, 11,
-and 100. For `(t, v)`, different Seeds might realize different address sets and
-relations.
-
-This distinction is deliberate:
-
-```text
-Space: zero-based finite t+2D coordinates with periodic boundary
-Seed:  shape=(11, 11), complete values at t=0
-```
-
-Changing the Seed's shape does not change the SimpleProgram. Changing the
-boundary law does.
 
 ## Boundary laws
 
-Boundary behavior belongs to Space because it determines how Neighborhood
-addresses are interpreted.
+Import `Boundary` from `ca.core` or `ca.core.spaces`. The alias is
+`Boundary = Fixed | Periodic | None`. Both boundary records are exported by `ca`.
 
-Examples include:
+| Boundary | Helper | Exterior read |
+| --- | --- | --- |
+| `Fixed(value)` | `spaces.fixed(value)` | Return `value`, which must belong to the program's Alphabet. |
+| `Periodic(normalize=box_wrap)` | `spaces.periodic(normalize=spaces.box_wrap)` | Read the address returned by `normalize(address, state)`. |
+| `None` | Default for both Space constructors | Strict. Raise `KeyError`. |
 
-- fixed exterior value;
-- periodic boundary resolution;
-- no exterior resolution (`None`), requiring every selected address to remain
-  inside realized support.
+`Periodic()` and `spaces.periodic()` use `spaces.box_wrap(address, state)`,
+which wraps each integer component modulo its axis size. A custom normalizer
+must return an address present in the State. Custom normalization uses the
+[Python backend](EPISODE.md).
 
-A fixed exterior value must be admitted by the Alphabet. Periodic resolution
-uses the realized Seed shape. With `None`, an exterior read is a direct error
-rather than an invented value.
+## Reads
 
-The generic constructors keep these laws consistent:
+`spaces.read(space, state, coordinate)` takes a spatial tuple and returns the
+value at that address, applying the boundary law for exterior reads. A
+wrong-rank address, a missing value inside the enumerated support or an
+unresolved periodic target raises `ValueError`.
 
-```python
-spaces.fixed(value)       # ("fixed", value)
-spaces.periodic()         # ("periodic", spaces.box_wrap)
-```
-
-`spaces.periodic(normalize=...)` may select another ordinary normalization
-function when a non-Cartesian coordinate law actually needs one. The function
-travels with the periodic boundary value rather than occupying a second Space
-field.
-
-Neighborhood is still responsible for selecting the candidate addresses.
-Space is responsible for resolving them. Rule receives only the resulting
-ordered values.
-
-## Optional plural source
-
-Use a plural Space source only when the module genuinely varies Space. For
-example, a study may sweep boundary behavior:
-
-```python
-from ca import spaces as space_values
-
-
-def spaces():
-    yield space_values.cartesian(
-        ("t", "x"), boundary=space_values.fixed(0)
-    )
-    yield space_values.cartesian(
-        ("t", "x"), boundary=space_values.fixed(1)
-    )
-    yield space_values.cartesian(
-        ("t", "x"), boundary=space_values.periodic()
-    )
-```
-
-It should not vary concrete dimensions such as 5 versus 11; those variants
-belong to a Seed source.
-
-If a family uses one Space, expose that Space directly. A singleton `spaces()`
-generator adds no information. No Space factory class, domain-kind hierarchy,
-or parameter solver is needed.
+[Neighborhood](NEIGHBORHOODS.md) selects the addresses. Space resolves the
+reads. [Rule](RULES.md) receives the values in the selected order.

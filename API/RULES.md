@@ -2,106 +2,71 @@
 
 ## Definition
 
-A Rule is one exact stable callable value selected for a SimpleProgram. It
-receives the ordered values read by Neighborhood for one source coordinate and
-returns the one Alphabet value placed at the corresponding coordinate in the
-successor State.
+A Rule maps one ordered tuple of observed values to one successor value.
+[Neighborhood](NEIGHBORHOODS.md) determines the order. The output must
+belong to the program's [Alphabet](ALPHABETS.md).
 
-```python
-def transition(observed):
-    ...
-    return successor_value
-```
-
-`observed` follows Neighborhood order. Coordinate and time arguments are not
-part of the default contract because most local laws do not need them.
-
-`ca.core.rules.Rule` is a tiny frozen callable value that pairs this function
-with stable scientific identity such as a name and optional index. It is not a
-Rule class hierarchy. Its purpose is to make equivalent selected Rules compare,
-serialize, cache, and cross process boundaries without relying on a freshly
-created closure or metadata attached with `setattr`.
-
-```python
-table_30 = tuple((30 >> pattern) & 1 for pattern in range(8))
-exact_rule = Rule(
-    name="eca_rule_30",
-    function=apply_eca,
-    parameters=(table_30,),
-    index=30,
-)
-```
-
-Calling `exact_rule(observed)` invokes `apply_eca(observed, table_30)`. The
-selected Rule therefore carries its exact lookup table as well as its familiar
-Wolfram index.
-
-## Exact Rule versus rule source
-
-An exhaustive table scheme, a totalistic scheme, and a threshold scheme are
-ways to generate Rules. They are not themselves the exact Rule stored in a
-SimpleProgram unless every parameter and table entry has already been
-selected.
-
-For an elementary cellular automaton:
-
-- Alphabet supplies two admitted values;
-- Neighborhood supplies the ordered left/self/right reads;
-- a rules source enumerates or selects one of the 256 exact tables;
-- one yielded stable Rule value becomes `SimpleProgram.rule`.
-
-Changing from one table to another produces a different selected
-SimpleProgram value within the same broader family or preset source.
-
-## Complete immutable successor States
-
-Rule returns a value, not a mutation instruction. The executor calls it for
-each realized spatial coordinate and constructs a complete slice at `t+1`.
-
-If the logical value is unchanged, Rule returns that same value. It is still
-placed at a different spacetime coordinate:
+A [SimpleProgram](SIMPLEPROGRAM.md) accepts a plain callable or a frozen,
+named `Rule`.
 
 ```text
-(t, x)   -> old value remains in the old State
-(t+1, x) -> equal value appears in the new State
+Rule(name, function, parameters=(), index=None, vectorized=None)
 ```
 
-There is no `KEEP`, replace, delete, or CRUD result in the public model.
-
-## Activity in state
-
-For a family with a moving active site, Alphabet values can distinguish active
-and inactive cases. Neighborhood exposes the local values required to move
-that tag, and Rule emits the next complete set of values. This preserves the
-family's dynamics without a universal Frontier component.
-
-This rule is about representation, not a claim that every future system must
-be forced into a local table. When a concrete family needs a different exact
-call signature, that requirement should first be demonstrated by the family,
-then added as a small extension.
-
-## Dependencies
-
-A Rule is meaningful relative to:
-
-- Alphabet, which defines valid inputs and outputs;
-- Neighborhood, which determines the arity and ordering of observations;
-- Space, indirectly, because Neighborhood addresses are resolved there.
-
-A rules source may therefore accept the selected dependencies explicitly:
+- `name` is a nonempty string, also available as `rule.__name__`.
+- `function` is the scalar transition. Calling `rule(observed)` invokes
+  `rule.function(observed, *rule.parameters)`.
+- `parameters` holds the selected arguments as a tuple.
+- `index` can identify a selected Rule within a family.
+- `vectorized` is an optional callable for NumPy execution.
 
 ```python
-def rules(alphabet, neighborhood):
-    for index in requested_indices:
-        yield compile_table(index, alphabet, neighborhood)
+from ca import Rule
+
+def threshold(observed, minimum):
+    return int(sum(observed) >= minimum)
+
+majority = Rule("majority", threshold, parameters=(2,))
+assert majority((0, 1, 1)) == 1
+assert majority((0, 0, 1)) == 0
 ```
 
-Each yielded Rule is definite. Compatibility can be checked while
-producing it or while constructing a SimpleProgram.
+## Vectorized execution
 
-## Optional plural source
+The [NumPy backend](EPISODE.md) calls
+`rule.vectorized(neighbors, *rule.parameters)` when supplied. The input is
+an array of shape `(len(program.neighborhood), *state.shape)`. The leading
+axis follows offset order. The hook must return an `np.ndarray` of shape
+`state.shape` with the same cell results as the scalar function.
 
-`RULES` is only an ordinary iterable or function that yields exact Rule values,
-and is useful when choices really vary. A family with one law can expose one
-Rule constant. It is not a parameter-solving framework, subclass tree, or
-delayed Rule family stored inside `SimpleProgram`.
+Without a hook, NumPy gathers the reads and calls the scalar Rule per cell.
+The Python backend always uses the scalar Rule.
+
+## Lookup tables
+
+`rules.lookup_table(name, table, alphabet, *, index=None)` returns a `Rule`
+with scalar and vectorized implementations. The Alphabet must be a nonempty
+tuple of unique symbols. For `k` reads the table must have
+`len(alphabet) ** k` entries.
+
+Each symbol's position in the Alphabet gives one digit. The first observed
+value is the most significant digit. With `(0, 1)`, left/self/right indexes
+the table by `4 * left + 2 * center + right`.
+
+```python
+from ca import rules
+from ca.catalog.automata import elementary_ca
+
+table = (0, 1, 1, 1, 1, 0, 0, 0)
+rule = rules.lookup_table("rule_30", table, (0, 1), index=30)
+assert rule((1, 0, 0)) == table[4] == 1
+assert rule((1, 0, 1)) == table[5] == 0
+
+selected = elementary_ca.rule(30)
+assert selected.parameters == (table,)
+assert selected.index == 30 and selected.vectorized is not None
+```
+
+[The elementary CA preset](PRESET.md) supplies `elementary_ca.rule(number)`
+for integer Wolfram numbers from 0 through 255. Bit `i` of the number gives
+entry `i` of the eight-element table.

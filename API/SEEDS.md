@@ -75,5 +75,6 @@ different patterns or different starting times. The initial State supplies
 the concrete shape, values and relations. The program supplies the dynamics.
 
 `step`, `evolve` and `rollout` check rank, complete support and Alphabet
-membership when the program and State meet. A [relation Neighborhood](NEIGHBORHOODS.md)
-checks its named relation when it selects addresses.
+membership when the program and State meet. A
+[relation Neighborhood](NEIGHBORHOODS.md) checks its named relation when it
+selects addresses.

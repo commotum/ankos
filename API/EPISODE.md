@@ -2,60 +2,102 @@
 
 ## Definition
 
-An `Episode` is the materialized result of rolling out one Trajectory:
+`Episode(program, states)` is a frozen record of a finite run.
 
-```python
-@dataclass(frozen=True)
-class Episode:
-    states: tuple[object, ...]
-```
+- `program` is the [SimpleProgram](SIMPLEPROGRAM.md) that produced the run.
+- `states` is a nonempty `tuple[State, ...]` in consecutive time order.
+  Each State after the first has time one greater than its predecessor.
 
-```text
-rollout(TRAJECTORY, limit) -> EPISODE
-```
+A rollout keeps the initial [State](STATES.md) and exactly `limit` successors.
+For `0 <= i <= limit`, `episode.states[i].time == initial.time + i`.
 
-The initial kernel uses a nonnegative integer step limit. The Episode contains
-the Seed State followed by exactly that many successor States, so
-`limit=3` produces four complete States.
-
-## State contract
-
-Each State is a complete immutable mapping at exactly one explicit time:
+## Execution
 
 ```text
-State 0: {(0, ...): value, ...}
-State 1: {(1, ...): value, ...}
-State 2: {(2, ...): value, ...}
+step(program, state, *, backend="auto") -> State
+evolve(program, initial, *, backend="auto") -> Iterator[State]
+rollout(program, initial, limit, *, backend="auto") -> Episode
 ```
 
-Times are consecutive. Every realized coordinate in a State has a value.
+- `step` constructs one complete successor at `state.time + 1`. It preserves
+  shape and relations and leaves the source State untouched.
+- `evolve` validates immediately and returns a lazy iterator. The first
+  `next` yields `initial`. Each later `next` advances one step.
+- `rollout` takes a nonnegative integer `limit`, excluding booleans.
+  `len(episode.states) == limit + 1`. A zero limit still validates the input.
 
-Execution never changes an earlier State. Even when a logical value is equal
-at consecutive times, the second occurrence belongs to a new coordinate in a
-new complete slice.
-
-## What Episode is not
-
-Episode is not:
-
-- a plan awaiting execution;
-- a mutable simulation object;
-- a stream-row wrapper containing both planned and runtime forms;
-- a collection of patches, replacements, deletions, or `KEEP` actions;
-- a projected tensor or serialized downstream example.
-
-Tensor projection, batching, serialization, and PE-specific metadata can be
-downstream operations over Episode rather than responsibilities of the kernel.
-
-## Rollout boundary
-
-The initial operation is deliberately small:
+All three check the starting State's rank, support and Alphabet membership.
+For a separate check, import `validate_state` from `ca.rollout` and call
+`validate_state(program, state)`. Execution checks Rule outputs as it goes.
 
 ```python
-episode = rollout(trajectory, limit=8)
+from ca import evolve, rollout, seeds, step
+from ca.catalog.automata import elementary_ca
+
+program = elementary_ca.program(30)
+initial = seeds.dense([0, 0, 1, 0, 0], time=7)
+episode = rollout(program, initial, limit=3)
+assert episode.program is program
+assert [state.time for state in episode.states] == [7, 8, 9, 10]
+
+stream = evolve(program, initial)
+assert next(stream) is initial
+assert next(stream) == step(program, initial) == episode.states[1]
+
+resumed = rollout(episode.program, episode.states[1], limit=2)
+assert resumed.states == episode.states[1:]
 ```
 
-Questions such as wall-clock resources, memory budgets, solver tolerances,
-event termination, and non-discrete time remain future execution work. They
-should be added only with a concrete family and an exact result contract. The
-discrete kernel does not pretend that `t+1` already solves those cases.
+## Backends
+
+NumPy is a core dependency. The keyword-only `backend` selects how to advance.
+
+| `backend` | Behavior |
+| --- | --- |
+| `"auto"` | Use NumPy when eligible, otherwise use Python. |
+| `"numpy"` | Require NumPy eligibility or raise `ValueError`. |
+| `"python"` | Resolve each coordinate and call the scalar Rule, bypassing the vectorized hook. |
+
+The NumPy backend requires all four conditions.
+
+- The Space uses `spaces.box_coordinates`, as in `spaces.cartesian`.
+- The State is dense.
+- The Neighborhood is a fixed tuple of spatial offsets with integer
+  components of type `int`, excluding booleans.
+- The boundary is `Fixed(value)`, `Periodic(spaces.box_wrap)` or `None`.
+
+NumPy gathers the ordered reads for the whole grid. When a [Rule](RULES.md)
+has a `vectorized` hook, NumPy calls it once per step. Otherwise it calls the
+scalar Rule for each cell in box order. Both backends enforce the boundary
+law. An exterior read with `None` raises `KeyError`.
+
+## Arrays and shared storage
+
+`episode.to_array()` returns a read-only `np.ndarray` with time on the first
+axis. For a Cartesian rollout its shape is `(limit + 1, *initial.shape)`.
+
+NumPy rollouts share one C-contiguous, read-only buffer when `limit >= 2`
+and every State has the same non-object dtype. This includes homogeneous
+numeric runs. Each `state.values` is a zero-copy view of its slice, including
+slice zero. The first State equals the input but can be a different object.
+`Episode.to_array()` returns that buffer in O(1) time.
+
+```python
+import numpy as np
+from ca import rollout
+from ca.catalog.automata import elementary_ca
+
+program = elementary_ca.program(30)
+initial = elementary_ca.centered_seed(7)
+episode = rollout(program, initial, limit=2, backend="numpy")
+array = episode.to_array()
+assert array.shape == (3, 7) and not array.flags.writeable
+assert array is episode.to_array()
+assert np.shares_memory(episode.states[1].values, array[1])
+```
+
+Without a shared buffer, `to_array()` stacks the results of
+`state.as_array()`. This covers short runs, Python execution, object arrays
+and dtype changes. Each State must describe a complete Cartesian box of the
+same shape, or conversion raises `ValueError`. For labeled relational
+support, use `state.as_mapping()`.

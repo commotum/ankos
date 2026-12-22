@@ -2,87 +2,46 @@
 
 ## Definition
 
-A `SimpleProgram` is one definite reusable composition of four values:
+`SimpleProgram(space, alphabet, neighborhood, rule)` is a frozen record of
+four selected values.
+
+| Field | Type | Responsibility |
+| --- | --- | --- |
+| `space` | `Space` | [Axes, coordinate enumeration and boundary](SPACES.md) |
+| `alphabet` | `object` | [Membership container or predicate](ALPHABETS.md) |
+| `neighborhood` | `object` | [Ordered spatial offsets or address function](NEIGHBORHOODS.md) |
+| `rule` | `Callable[[tuple[object, ...]], object]` | [One transition from observed values to a successor value](RULES.md) |
+
+A plain callable or a named `Rule` can supply the transition.
 
 ```python
-@dataclass(frozen=True)
-class SimpleProgram:
-    space: Space
-    alphabet: object
-    neighborhood: object
-    rule: object
+from ca import Periodic, SimpleProgram, rollout, seeds, spaces
+from ca.catalog.automata import elementary_ca
+
+program = SimpleProgram(
+    space=spaces.cartesian(("t", "x"), boundary=Periodic()),
+    alphabet=(0, 1),
+    neighborhood=((-1,), (0,), (1,)),
+    rule=elementary_ca.rule(30),
+)
+
+short = rollout(program, seeds.dense([1, 0, 0]), limit=2)
+long = rollout(program, seeds.dense([1, 0, 0, 0, 0]), limit=2)
+assert short.program is long.program is program
+assert short.to_array().shape == (3, 3)
+assert long.to_array().shape == (3, 5)
 ```
 
-Equivalently:
+## Initialization and compatibility
 
-```text
-SPACE + ALPHABET + NEIGHBORHOOD + RULE -> SIMPLEPROGRAM
-```
+The initial [State](STATES.md) supplies time, shape, values and relations.
+Changing the width or pattern reuses the same program. Changing the boundary
+law selects a different Space and therefore a different program.
 
-Each field is already selected:
+Construction requires a Space, a tuple or callable Neighborhood and a
+callable Rule. Each offset must be a tuple of rank `len(space.axes) - 1`.
+A `Fixed` boundary value must belong to the Alphabet.
 
-- Space has one coordinate-enumeration and boundary law;
-- Alphabet has one exact membership definition;
-- Neighborhood has one exact ordered address selection;
-- Rule is one exact stable callable value, not an unresolved scheme or index
-  range.
-
-## Seed is separate
-
-SimpleProgram does not contain initial values or a concrete shape. Those belong
-to Seed. This makes the program reusable across compatible initial conditions
-and realized extents.
-
-```text
-same SimpleProgram + length-5 Seed  -> one Trajectory
-same SimpleProgram + length-100 Seed -> another Trajectory
-```
-
-The Space still knows how to interpret each shape and resolve its boundary.
-
-## Definite does not mean one shape
-
-A finite coordinate law can be completely selected even though a Seed has not
-yet supplied its dimensions. “Definite” means there are no unresolved choices
-inside the four fields. It does not mean the reusable program owns episode
-initialization.
-
-For example, a definite t+1D cellular rule can specify:
-
-- axes `(t, x)`;
-- periodic boundary behavior;
-- binary Alphabet;
-- spatial offsets `((-1,), (0,), (1,))`;
-- one exact Rule table.
-
-It remains valid for multiple finite lengths.
-
-## Construction and compatibility
-
-Construction should be direct. The value does not need a builder, registry,
-semantic family class, or proof object.
-
-Checks that involve only the four fields can happen immediately. For example,
-a fixed boundary value must belong to Alphabet, and Neighborhood offsets must
-have the Space's spatial rank. Shape, complete support, and initial-value
-membership are checked when a Seed is paired in a Trajectory.
-
-## Identity
-
-Catalog names and family labels may describe how SimplePrograms were
-generated, but they do not add runtime semantics. Two SimpleProgram values are
-distinguished by their selected four components, including the exact Rule.
-
-## From sources
-
-Source code combines definite values with explicit loops. Only fields that
-actually vary need plural functions:
-
-```python
-for space in selected_spaces:
-    for rule in rules():
-        yield SimpleProgram(space, ALPHABET, NEIGHBORHOOD, rule)
-```
-
-Dependencies and compatibility filters may be written directly in those
-loops. `ca.catalog.automata.elementary_ca` is the first concrete example.
+[Execution](EPISODE.md) checks the starting State against the program.
+Callable Neighborhoods must return addresses of the right rank when resolved.
+Each Rule output must belong to the Alphabet.

@@ -1,115 +1,60 @@
 # Presets
 
-## Preset is a module convention, not a class
+A preset is an ordinary Python module. Constants hold fixed choices.
+Functions and iterables supply the choices that vary.
 
-A preset is ordinary Python that names useful sources and combinations. The
-kernel does not need a `Preset` runtime value.
+A program source combines selected Spaces, Alphabets, Neighborhoods and
+Rules into [SimplePrograms](SIMPLEPROGRAM.md). An independent source of
+initial [States](STATES.md) can vary shape and pattern. Pass a compatible
+pair directly to [rollout](EPISODE.md).
 
-Field-level sources may use plural names when they produce genuine variation:
+## Elementary cellular automata
+
+`ca.catalog.automata.elementary_ca` supplies three constants.
+
+| Name | Value |
+| --- | --- |
+| `ALPHABET` | `(0, 1)` |
+| `NEIGHBORHOOD` | `((-1,), (0,), (1,))` in left/self/right order |
+| `DEFAULT_SPACE` | `spaces.cartesian(("t", "x"), boundary=Fixed(0))` |
 
 ```text
-SPACES        -> SPACE
-ALPHABETS     -> ALPHABET
-NEIGHBORHOODS -> NEIGHBORHOOD
-RULES         -> RULE
-SEEDS         -> SEED
+rule(number) -> Rule
+rules(numbers=range(256)) -> Iterator[Rule]
+program(number, *, space=DEFAULT_SPACE) -> SimpleProgram
+programs(numbers=range(256), spaces=(DEFAULT_SPACE,)) -> Iterator[SimpleProgram]
+centered_seed(width) -> State
+centered_seeds(widths) -> Iterator[State]
 ```
 
-A program preset combines selected values into definite SimplePrograms:
+`rule(number)` selects a [vectorized Rule](RULES.md) with a Wolfram index
+from 0 through 255. `program` requires axes `("t", "x")`. For each number
+in order, `programs` yields one program per selected Space.
 
-```text
-SPACES + ALPHABETS + NEIGHBORHOODS + RULES -> SIMPLEPROGRAMS
-```
+`centered_seed(width)` uses [seeds.dense](SEEDS.md) to place a single
+`1` in the center of a row of zeros at time zero. Width must be a positive
+odd integer. The Space supplies the boundary law for this finite row.
 
-A Seed source remains separate because Seed is not part of SimpleProgram.
-Higher-level workload code may combine generated SimplePrograms and Seeds into
-Trajectories.
-
-## Plain Python composition
-
-The intended style is explicit and unsurprising. There is no requirement that
-all four inputs be plural. A family with one Alphabet and one Neighborhood can
-keep those values as constants:
+## Combining sources
 
 ```python
-def programs(spaces, numbers=range(256)):
-    for space in spaces:
-        for rule in rules(numbers):
-            yield SimpleProgram(
-                space=space,
-                alphabet=ALPHABET,
-                neighborhood=NEIGHBORHOOD,
-                rule=rule,
-            )
-```
-
-Dependencies appear in function arguments. Compatibility filters appear next
-to the loop that needs them. There is no hidden Cartesian product, dependency
-injection container, factory protocol, or constraint solver.
-
-## Field sources
-
-Modules may provide reusable sources at any level where choices really vary:
-
-- `spaces()` yields boundary and coordinate-law variants;
-- `alphabets()` yields definite admitted value sets;
-- `neighborhoods(space)` yields Neighborhoods matching the coordinate rank;
-- `rules(alphabet, neighborhood)` yields exact Rule values;
-- `seeds()` yields shapes and complete initial States.
-
-These names describe capabilities, not an interface every catalog module must
-implement. Do not add `alphabets()` or `neighborhoods()` functions that merely
-yield one module constant.
-
-For example, a Space source may yield fixed-zero, fixed-one, and periodic
-boundary laws. It does not yield 5x5 and 11x11 variants merely to change size;
-those realized shapes belong to `seeds()`.
-
-A rules source may implement an exhaustive or totalistic enumeration. Those
-are generation schemes. Every yielded Rule is already one selected stable
-callable value.
-
-## Seed presets and program presets
-
-“Preset” can describe either kind of source module without implying one common
-object:
-
-- a program preset yields SimplePrograms from the four dynamics sources;
-- a seed preset yields Seeds, possibly across shapes and initialization laws;
-- a workload function pairs compatible outputs to yield Trajectories;
-- rollout materializes Episodes at a chosen limit.
-
-This is more precise than saying either that all presets contain Seeds or that
-presets categorically exclude them. The actual returned value determines the
-role.
-
-## First concrete preset
-
-`ca.catalog.automata.elementary_ca` accepts a selected compatible t+1D Space.
-It exposes its binary Alphabet and ordered spatial left/self/right Neighborhood
-as constants, exact Wolfram-numbered Rule values through `rule()` and `rules()`,
-and genuine SimpleProgram sweeps through `programs()`.
-
-```python
-from ca import spaces
+from ca import rollout, spaces
 from ca.catalog.automata import elementary_ca
 
-
-periodic = spaces.cartesian(
-    ("t", "x"), boundary=spaces.periodic()
-)
-program_30 = elementary_ca.program(30, space=periodic)
-study = elementary_ca.programs(
+periodic = spaces.cartesian(("t", "x"), boundary=spaces.periodic())
+programs = elementary_ca.programs(
     numbers=(30, 90, 110),
     spaces=(elementary_ca.DEFAULT_SPACE, periodic),
 )
+
+episodes = [
+    rollout(program, initial, limit=8)
+    for program in programs
+    for initial in elementary_ca.centered_seeds((7, 11))
+]
+assert len(episodes) == 12
+assert episodes[0].to_array().shape == (9, 7)
 ```
 
-Finite width remains in Seed rather than Space or SimpleProgram. Dense Seed
-construction is generic library functionality; a catalog-level centered
-single-cell pattern, if provided, is only a convenience. The current executor
-runs these programs over finite fixed support under the selected boundary law.
-
-Additional presets should still be added one at a time from concrete documented
-families. Do not add placeholder preset classes or builders merely to reserve
-names.
+This sweep runs three Rules under two boundary laws at two widths. Only
+the Rule and boundary choices change the program.

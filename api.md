@@ -1,8 +1,8 @@
 # ANKoS API
 
-This document specifies the desired coordinate-first ANKoS kernel.
-
-The architecture is:
+A `SimpleProgram` specifies the dynamics. A `State` supplies one complete
+spatial slice at one explicit time. An `Episode` records the program and
+the consecutive States of a finite run.
 
 ```text
 SPACES        -> SPACE
@@ -11,180 +11,109 @@ NEIGHBORHOODS -> NEIGHBORHOOD
 RULES         -> RULE
 
 SPACE + ALPHABET + NEIGHBORHOOD + RULE -> SIMPLEPROGRAM
-SEEDS                                      -> SEED
-SIMPLEPROGRAM + SEED                       -> TRAJECTORY
-rollout(TRAJECTORY, limit)                  -> EPISODE
+SEEDS                                  -> STATE (initial time, usually t=0)
+step(SIMPLEPROGRAM, STATE)             -> STATE (time + 1)
+evolve(SIMPLEPROGRAM, STATE)           -> lazy Iterator[STATE]
+rollout(SIMPLEPROGRAM, STATE, limit)   -> EPISODE(program, states)
 ```
 
-Every singular value is definite. A `SimpleProgram` contains one selected
-Space, one selected Alphabet, one selected Neighborhood, and one selected
-Rule. A Seed is deliberately separate because changing an initial condition
-does not change the program.
+## The three execution records
 
-## Ordinary values first
+```text
+SimpleProgram(space, alphabet, neighborhood, rule)
+State(time, shape, values, relations=...)
+Episode(program, states)
+```
 
-Use the smallest ordinary Python value that expresses each part:
-
-| Name | Representation | Meaning |
-| --- | --- | --- |
-| `SPACE` | small frozen record | Coordinate axes, coordinate enumeration, and boundary law |
-| `ALPHABET` | ordered tuple or membership function | Values admitted at coordinates |
-| `NEIGHBORHOOD` | tuple of offsets or address function | Ordered coordinates read for one output coordinate |
-| `RULE` | small stable callable value | One exact map from observed values to one successor value |
-| `SEED` | small frozen record | Realized shape/support and complete initial values |
-
-Beyond the small primitive values above, the remaining records are compositions:
+All three are frozen records. Initial conditions stay separate from
+[SimpleProgram](API/SIMPLEPROGRAM.md) so one program can run from different
+patterns, compatible shapes and starting times.
 
 ```python
-@dataclass(frozen=True)
-class SimpleProgram:
-    space: Space
-    alphabet: object
-    neighborhood: object
-    rule: object
+from ca import evolve, rollout, seeds, step
+from ca.catalog.automata import elementary_ca
 
+program = elementary_ca.program(30)
+initial = seeds.dense([0, 0, 1, 0, 0], time=7)
+episode = rollout(program, initial, limit=2)
 
-@dataclass(frozen=True)
-class Trajectory:
-    program: SimpleProgram
-    seed: Seed
+assert episode.program is program
+assert [state.time for state in episode.states] == [7, 8, 9]
+assert episode.states[1] == step(program, initial)
+assert episode.to_array().shape == (3, 5)
 
-
-@dataclass(frozen=True)
-class Episode:
-    states: tuple[object, ...]
+stream = evolve(program, initial)
+assert next(stream) == initial
+assert next(stream) == episode.states[1]
 ```
 
-No inheritance hierarchy or generic framework is required.
+## Program values
 
-## Package layers
+| Field | Representation | Meaning |
+| --- | --- | --- |
+| [space](API/SPACES.md) | `Space(axes, boundary, coordinates)` | Axes, spatial enumeration and exterior reads |
+| [alphabet](API/ALPHABETS.md) | Membership container or predicate | Values admitted at each coordinate |
+| [neighborhood](API/NEIGHBORHOODS.md) | Flat tuple of spatial offsets or callable | Ordered read addresses |
+| [rule](API/RULES.md) | Plain callable or named `Rule` | One successor value for the observed tuple |
 
-The five primitive namespaces live under `ca.core`: `spaces`, `alphabets`,
-`neighborhoods`, `rules`, and `seeds`. Root-level `ca.simpleprograms` owns
-composition, while root-level `ca.rollout` owns Trajectory, Episode, and
-execution. Shared selection mathematics and optional visualization live under
-`ca.utils`; canonical named families and their runnable compositions live under
-`ca.catalog`.
+Space axes begin with `"t"`. `spaces.cartesian` builds a Space over a zero-based
+box. `spaces.relational` builds one over ordered addresses. Both accept
+`Boundary = Fixed | Periodic | None`. Use `Fixed(value)` or `spaces.fixed(value)`
+for a constant exterior, `Periodic()` or `spaces.periodic()` for box wrapping,
+and `None` for strict reads.
 
-The root `ca` package re-exports the normal public names.
+`neighborhoods.resolve(neighborhood, spatial_source, state)` translates
+offsets or calls `neighborhood(spatial_source, state)`. Both forms yield
+ordered spatial addresses. `spaces.read(space, state, coordinate)` resolves
+each read through the boundary law. The scalar Rule receives the values in
+that order.
 
-## Space and Seed divide responsibility
+`Rule(name, function, parameters=(), index=None, vectorized=None)` defines
+a named transition. Calling `rule(observed)` invokes
+`function(observed, *parameters)`. Both
+`rules.lookup_table(name, table, alphabet, *, index=None)` and
+`elementary_ca.rule(number)` supply scalar and vectorized implementations.
 
-Space defines the coordinate law, not a semantic kind of world. Its axes
-always include time explicitly and begin with `t`:
+## Initial and successor States
+
+[Seeds](API/SEEDS.md) build [States](API/STATES.md). `seeds.dense` accepts
+nested values or an array. `seeds.from_array` preserves an array's shape
+and dtype. `seeds.relational` accepts address values and named relations.
+All three default to `time=0`.
+
+State stores time once in `state.time`. `state.shape` describes the realized
+dimensions or support. `state.values` holds a read-only `np.ndarray` for
+dense grids or an immutable `MappingProxyType` keyed by spatial tuples for
+general support. `state.relations` holds any named relation data.
+
+Use `state.as_array()` for a complete Cartesian box, `state.as_mapping()` for
+spatial keys and `state.spacetime_values()` for explicit `(t, *spatial)` keys.
+
+## Execution
 
 ```text
-(t,)          t-only
-(t, x)        t+1D
-(t, x, y)     t+2D
-(t, x, y, z)  t+3D
-(t, v)        time plus an arbitrary address
+step(program, state, *, backend="auto") -> State
+evolve(program, initial, *, backend="auto") -> Iterator[State]
+rollout(program, initial, limit, *, backend="auto") -> Episode
 ```
 
-The final form is enough for relation-driven structures: `v` is an ordinary
-address, while a Seed may supply the realized addresses and their relations.
-It does not require a `Graph`, `Vertex`, or other semantic coordinate class.
+Each operation checks rank, complete support and Alphabet membership up
+front. `step` builds a new slice at `state.time + 1`, preserving shape and
+relations. `evolve` yields the initial State first and advances on demand.
+`rollout` takes a nonnegative integer step count and records `limit + 1`
+States, including the initial State.
 
-Space owns:
+NumPy is a core dependency. `backend="auto"` uses NumPy for dense Cartesian
+States with a fixed tuple of integer offsets and a `Fixed`,
+`Periodic(spaces.box_wrap)` or `None` boundary. Otherwise it uses Python.
+`backend="numpy"` requires eligibility or raises `ValueError`.
+`backend="python"` always uses scalar reads and Rules. NumPy gathers reads
+for the whole grid and uses the Rule's vectorized hook when available.
 
-- the axes and coordinate rank;
-- the law for enumerating or interpreting coordinates;
-- whether an exterior exists and how exterior reads resolve.
+For NumPy rollouts with `limit >= 2` and a constant non-object dtype, each
+State views one slice of a contiguous read-only `(limit + 1, *shape)` buffer.
+`episode.to_array()` returns the buffer in O(1) time. Without a shared buffer,
+it stacks the Cartesian slices.
 
-The minimal record is `Space(axes, boundary, coordinates)`. It has no inert
-extent label and no separate normalization field that must agree with the
-boundary. Generic functions such as `spaces.cartesian(...)` construct common
-coordinate spaces, and `spaces.periodic()` returns a boundary law that performs
-its own resolution.
-
-Seed owns:
-
-- the realized shape or support;
-- every value in the initial state;
-- any concrete relation data needed to interpret those addresses.
-
-Consequently, changing a Seed from length 5 to length 100 does not create a
-new SimpleProgram. Changing fixed boundary behavior to periodic behavior does.
-
-## Explicit time and immutable states
-
-Time is never implicit. A State is a complete mapping from coordinates at one
-time to values. Execution preserves all earlier States and constructs a new,
-complete slice at the next time:
-
-```text
-State at t -> complete State at t+1
-```
-
-An unchanged logical value is copied to its new `(t+1, ...)` coordinate. It is
-not an update to the old coordinate. There are no replace, delete, CRUD, or
-`KEEP` operations in the public semantics.
-
-`step(trajectory, state)` constructs one successor State. `rollout` includes
-the Seed State and then calls `step` exactly `limit` times.
-
-## Selection and activity
-
-A Neighborhood selects read addresses. Regular spaces usually use ordered
-spatial offset tuples; relation-driven spaces use a small address function.
-Time remains explicit in every State coordinate but is not repeated as a zero
-component in every local offset. Callable Neighborhoods likewise accept and
-return spatial addresses; execution restores the current time. Space resolves
-any selected address through its boundary law before the Rule sees the observed
-values.
-
-`ca.selector` provides shared coordinate mathematics beneath these values:
-predicate composition, metrics, filtering, translation, relation following,
-and deterministic ordering. Spaces, Neighborhoods, and Seed sources may use
-those helpers. Selector is not a sixth input and has no runtime object model.
-
-There is no separate Frontier field. When only some logical sites are active,
-activity is represented in ordinary Alphabet values and interpreted by the
-Rule. Every realized coordinate still receives a value at the new explicit
-time.
-
-## Sources and presets
-
-Plural names mean ordinary iterables or functions that yield singular values
-when a field actually varies:
-
-```text
-SPACES        -> definite Space values
-ALPHABETS     -> definite Alphabet values
-NEIGHBORHOODS -> definite Neighborhood values
-RULES         -> definite Rule values
-SEEDS         -> definite Seed values
-```
-
-A preset is a normal Python module containing constants, source functions, and
-explicit loops. It is not a `Preset` class, parameter solver, or hidden product
-engine. A one-value Alphabet or Neighborhood remains a constant; it does not
-need a ceremonial singleton generator. A program preset may combine whichever
-fields genuinely vary into `SimpleProgram` values. A separate Seed source may
-then be paired with any compatible program to form Trajectories.
-
-Compatibility is checked where values meet. Sources may accept dependencies
-directly—for example, `neighborhoods(space)` and
-`rules(alphabet, neighborhood)`—instead of encoding a new framework.
-
-`ca.catalog.automata.elementary_ca` is the first concrete implementation. It
-accepts a selected compatible Space; keeps the binary Alphabet and ordered
-left/self/right Neighborhood as constants; and exposes genuine Rule and
-SimpleProgram sweeps. Each exact Rule is a small stable callable value rather
-than an identity-less closure. Dense finite Seed construction belongs to the
-generic Seed API, with family-specific initial patterns provided only as
-conveniences.
-
-## Deferred execution questions
-
-The initial executor advances discrete integer time and accepts a nonnegative
-step `limit`. Wall-clock budgets, solver resources, event-driven time, and
-continuous-time integration are later execution designs. They should not make
-the small discrete kernel more abstract before a concrete family requires it.
-
-The current executor keeps the finite support realized by the Seed fixed while
-constructing each complete successor slice. In particular, current ECA runs
-are finite-width systems under an explicit boundary law, not infinite-tape
-execution.
-
-The detailed contracts are in [API/README.md](API/README.md).
+See [Episode](API/EPISODE.md) for execution details, [Presets](API/PRESET.md)
+for catalog sources and [API/README.md](API/README.md) for the full index.
