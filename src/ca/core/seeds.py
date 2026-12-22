@@ -1,103 +1,81 @@
-"""Concrete Seed realizations and immutable State helpers."""
+"""Builders for initial States."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from types import MappingProxyType
 
+import numpy as np
 
-Coordinate = tuple[object, ...]
-State = Mapping[Coordinate, object]
-
-
-def _freeze(value: object) -> object:
-    """Detach ordinary mutable containers without inventing semantic nodes."""
-
-    if isinstance(value, Mapping):
-        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
-    if isinstance(value, (tuple, list)):
-        return tuple(_freeze(item) for item in value)
-    if isinstance(value, (set, frozenset)):
-        return frozenset(_freeze(item) for item in value)
-    return value
+from .states import Coordinate, State, _cell_array
 
 
-def freeze_state(values: Mapping[Coordinate, object]) -> State:
-    """Return a detached immutable complete State with one explicit time."""
-
-    copied: dict[Coordinate, object] = {}
-    times: set[int] = set()
-    for coordinate, value in values.items():
-        if not isinstance(coordinate, tuple) or not coordinate:
-            raise ValueError("State coordinates must be nonempty tuples")
-        time = coordinate[0]
-        if isinstance(time, bool) or not isinstance(time, int):
-            raise ValueError("the first coordinate component must be an integer time")
-        times.add(time)
-        copied[coordinate] = _freeze(value)
-    if not copied:
-        raise ValueError("a State must contain at least one coordinate")
-    if len(times) != 1:
-        raise ValueError("one State must contain exactly one explicit time")
-    return MappingProxyType(copied)
+_NO_RELATIONS: Mapping[str, object] = MappingProxyType({})
 
 
-def state_time(state: State) -> int:
-    """Return the single explicit time shared by every coordinate in a State."""
+def dense(
+    values: object,
+    *,
+    time: int = 0,
+    relations: Mapping[str, object] = _NO_RELATIONS,
+) -> State:
+    """Build a rectangular State from nested lists, tuples, or an array."""
 
-    times = {coordinate[0] for coordinate in state}
-    if not state or len(times) != 1:
-        raise ValueError("one State must contain exactly one explicit time")
-    time = next(iter(times))
-    if isinstance(time, bool) or not isinstance(time, int):
-        raise ValueError("State time must be an integer")
-    return time
+    if isinstance(values, np.ndarray):
+        return from_array(values, time=time, relations=relations)
 
+    cells: list[object] = []
 
-@dataclass(frozen=True)
-class Seed:
-    """One complete initial State plus realized shape and relation data."""
-
-    shape: object
-    values: State
-    relations: Mapping[str, object] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "shape", _freeze(self.shape))
-        object.__setattr__(self, "values", freeze_state(self.values))
-        frozen_relations = _freeze(self.relations)
-        if not isinstance(frozen_relations, Mapping):
-            raise TypeError("Seed relations must be a mapping")
-        object.__setattr__(self, "relations", frozen_relations)
-
-    @property
-    def time(self) -> int:
-        return state_time(self.values)
-
-
-def dense(values: object, *, time: int = 0) -> Seed:
-    """Build a rectangular Seed from ordinary nested lists or tuples."""
-
-    realized: dict[tuple[int, ...], object] = {}
-
-    def visit(value: object, address: tuple[int, ...]) -> tuple[int, ...]:
+    def visit(value: object) -> tuple[int, ...]:
         if isinstance(value, (list, tuple)):
             if not value:
-                raise ValueError("dense Seed axes must be nonempty")
-            child_shapes = tuple(
-                visit(child, (*address, index))
-                for index, child in enumerate(value)
-            )
+                raise ValueError("dense State axes must be nonempty")
+            child_shapes = tuple(visit(child) for child in value)
             if len(set(child_shapes)) != 1:
-                raise ValueError("dense Seed values must form a rectangular shape")
+                raise ValueError("dense State values must form a rectangular shape")
             return (len(value), *child_shapes[0])
-        realized[address] = value
+        cells.append(value)
         return ()
 
-    shape = visit(values, ())
-    state = {(time, *address): value for address, value in realized.items()}
-    return Seed(shape=shape, values=state)
+    shape = visit(values)
+    array = _cell_array(cells, shape)
+    return State(time=time, shape=shape, values=array, relations=relations)
 
 
-__all__ = ["Coordinate", "Seed", "State", "dense", "freeze_state", "state_time"]
+def from_array(
+    array: np.ndarray,
+    *,
+    time: int = 0,
+    relations: Mapping[str, object] = _NO_RELATIONS,
+) -> State:
+    """Build a dense State with the array's shape and dtype."""
+
+    if not isinstance(array, np.ndarray):
+        raise TypeError("from_array requires a NumPy array")
+    return State(time=time, shape=array.shape, values=array, relations=relations)
+
+
+def relational(
+    values: Mapping[object, object],
+    relations: Mapping[str, object],
+    *,
+    shape: tuple[object, ...] | None = None,
+    time: int = 0,
+) -> State:
+    """Build a State with one spatial axis of ordered addresses."""
+
+    if not isinstance(values, Mapping):
+        raise TypeError("relational values must be a mapping")
+    normalized: dict[Coordinate, object] = {}
+    for address, value in values.items():
+        if isinstance(address, tuple) and len(address) == 1:
+            address = address[0]
+        if (address,) in normalized:
+            raise ValueError("relational addresses must be unique")
+        normalized[(address,)] = value
+    if shape is None:
+        shape = tuple(coordinate[0] for coordinate in normalized)
+    return State(time=time, shape=shape, values=normalized, relations=relations)
+
+
+__all__ = ["dense", "from_array", "relational"]

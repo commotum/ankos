@@ -1,0 +1,200 @@
+"""Immutable spatial values and their explicit time."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from itertools import product
+from math import prod
+from types import MappingProxyType
+
+import numpy as np
+
+
+Coordinate = tuple[object, ...]
+
+
+def _freeze(value: object) -> object:
+    """Detach ordinary mutable containers without inventing semantic nodes."""
+
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, (tuple, list)):
+        return tuple(_freeze(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_freeze(item) for item in value)
+    if isinstance(value, np.ndarray):
+        return _freeze(value.tolist())
+    return value
+
+
+def _unfreeze(value: object) -> object:
+    """Replace nested mapping proxies with picklable dictionaries."""
+
+    if isinstance(value, Mapping):
+        return {key: _unfreeze(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return tuple(_unfreeze(item) for item in value)
+    if isinstance(value, np.ndarray) and value.dtype == object:
+        items = (_unfreeze(item) for item in value.flat)
+        return np.fromiter(items, dtype=object).reshape(value.shape)
+    return value
+
+
+def _unwrap(value: object) -> object:
+    return value.item() if isinstance(value, np.generic) else value
+
+
+def _box_shape(shape: object) -> tuple[int, ...]:
+    if not isinstance(shape, tuple) or any(
+        isinstance(size, bool) or not isinstance(size, int) or size <= 0
+        for size in shape
+    ):
+        raise ValueError("box State shape must be a tuple of positive integer sizes")
+    return shape
+
+
+def _cell_array(cells: list[object], shape: tuple[int, ...]) -> np.ndarray:
+    """Pack cells in box order without coercing symbols or expanding tuples."""
+
+    kind = type(cells[0])
+    if kind in (bool, int, float) and all(type(cell) is kind for cell in cells):
+        dtype = {bool: np.bool_, int: np.int64, float: np.float64}[kind]
+        array = np.array(cells, dtype=dtype).reshape(shape)
+    else:
+        items = (_freeze(cell) for cell in cells)
+        array = np.fromiter(items, dtype=object, count=len(cells)).reshape(shape)
+    array.setflags(write=False)
+    return array
+
+
+@dataclass(frozen=True, eq=False)
+class State:
+    """One complete spatial slice with its realized shape and relations."""
+
+    time: int
+    shape: object
+    values: np.ndarray | Mapping[Coordinate, object]
+    relations: Mapping[str, object] = field(default_factory=dict)
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if isinstance(self.time, bool) or not isinstance(self.time, int):
+            raise ValueError("State time must be an integer")
+        shape = _freeze(self.shape)
+        object.__setattr__(self, "shape", shape)
+
+        values = self.values
+        if isinstance(values, np.ndarray):
+            if _box_shape(shape) != values.shape:
+                raise ValueError("dense State shape must match values.shape")
+            if values.flags.writeable:
+                if values.dtype == object:
+                    items = (_freeze(item) for item in values.flat)
+                    values = np.fromiter(items, dtype=object).reshape(values.shape)
+                else:
+                    values = np.array(values, copy=True)
+                values.setflags(write=False)
+        elif isinstance(values, Mapping):
+            if not values:
+                raise ValueError("a State must contain at least one coordinate")
+            if any(not isinstance(key, tuple) for key in values):
+                raise ValueError("State coordinates must be tuples")
+            values = MappingProxyType({
+                key: _freeze(item) for key, item in values.items()
+            })
+        else:
+            raise TypeError("State values must be an ndarray or mapping")
+        object.__setattr__(self, "values", values)
+
+        if not isinstance(self.relations, Mapping):
+            raise TypeError("State relations must be a mapping")
+        object.__setattr__(self, "relations", _freeze(self.relations))
+
+    @property
+    def is_dense(self) -> bool:
+        return isinstance(self.values, np.ndarray)
+
+    def __contains__(self, coordinate: object) -> bool:
+        if not isinstance(coordinate, tuple):
+            return False
+        if isinstance(self.values, np.ndarray):
+            return len(coordinate) == self.values.ndim and all(
+                isinstance(index, int)
+                and not isinstance(index, bool)
+                and 0 <= index < size
+                for index, size in zip(coordinate, self.values.shape)
+            )
+        return coordinate in self.values
+
+    def __getitem__(self, coordinate: Coordinate) -> object:
+        if isinstance(self.values, np.ndarray):
+            if coordinate not in self:
+                raise KeyError(coordinate)
+            return _unwrap(self.values[coordinate])
+        return self.values[coordinate]
+
+    def as_array(self) -> np.ndarray:
+        """Return a read-only Cartesian array, materializing it if needed."""
+
+        if isinstance(self.values, np.ndarray):
+            return self.values
+        shape = _box_shape(self.shape)
+        if prod(shape) != len(self.values):
+            raise ValueError("State must cover the complete Cartesian box")
+        coordinates = product(*(range(size) for size in shape))
+        try:
+            cells = [self.values[coordinate] for coordinate in coordinates]
+        except KeyError as error:
+            raise ValueError("State must cover the complete Cartesian box") from error
+        return _cell_array(cells, shape)
+
+    def as_mapping(self) -> Mapping[Coordinate, object]:
+        """Return the spatial values keyed by coordinate."""
+
+        if isinstance(self.values, Mapping):
+            return self.values
+        coordinates = product(*(range(size) for size in self.values.shape))
+        return MappingProxyType({
+            coordinate: _unwrap(self.values[coordinate]) for coordinate in coordinates
+        })
+
+    def spacetime_values(self) -> Mapping[Coordinate, object]:
+        """Return values keyed by explicit time and spatial coordinate."""
+
+        return MappingProxyType({
+            (self.time, *coordinate): value
+            for coordinate, value in self.as_mapping().items()
+        })
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, State):
+            return False
+        if (
+            self.time != other.time
+            or self.shape != other.shape
+            or self.relations != other.relations
+        ):
+            return False
+        if isinstance(self.values, np.ndarray) and isinstance(other.values, np.ndarray):
+            if self.values.shape != other.values.shape:
+                return False
+            if self.values.dtype == object or other.values.dtype == object:
+                return all(
+                    _unwrap(left) == _unwrap(right)
+                    for left, right in zip(self.values.flat, other.values.flat)
+                )
+            return np.array_equal(self.values, other.values)
+        return self.as_mapping() == other.as_mapping()
+
+    def __reduce__(self) -> tuple[type[State], tuple[object, ...]]:
+        return State, (
+            self.time,
+            _unfreeze(self.shape),
+            _unfreeze(self.values),
+            _unfreeze(self.relations),
+        )
+
+
+__all__ = ["Coordinate", "State"]
