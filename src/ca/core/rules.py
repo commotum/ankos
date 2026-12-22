@@ -94,7 +94,12 @@ def lookup_table(
 
     if not isinstance(alphabet, tuple) or not alphabet:
         raise ValueError("lookup table alphabet must be a nonempty tuple")
-    if any(value in alphabet[:i] for i, value in enumerate(alphabet)):
+    try:
+        unique = len(set(alphabet)) == len(alphabet)
+    except TypeError:
+        # Membership-based Alphabets can also contain unhashable symbols.
+        unique = all(value not in alphabet[:i] for i, value in enumerate(alphabet))
+    if not unique:
         raise ValueError("lookup table alphabet must contain unique values")
     base = len(alphabet)
     size = 1

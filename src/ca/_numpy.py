@@ -57,14 +57,14 @@ def _fixed_dtype(grid: np.ndarray, value: object) -> np.dtype:
         return np.dtype(object)
     if grid.dtype.kind in "iu" and scalar.dtype.kind in "iu":
         bounds = np.iinfo(grid.dtype)
-        if bounds.min <= int(value) <= bounds.max:
+        if bounds.min <= scalar.item() <= bounds.max:
             return grid.dtype
-        # Signed and unsigned 64-bit reads have no shared integer dtype.
-        if np.result_type(grid.dtype, scalar.dtype).kind == "f":
-            return np.dtype(object)
     dtype = np.result_type(grid.dtype, scalar.dtype)
     if dtype.kind in "fc":
-        if scalar.dtype.kind in "iu" and scalar.astype(dtype).item() != int(value):
+        # Incompatible signed and unsigned reads must still be integers.
+        if scalar.dtype.kind in "iu" and (
+            grid.dtype.kind in "iu" or scalar.astype(dtype).item() != scalar.item()
+        ):
             return np.dtype(object)
         if grid.dtype.kind in "iu" and grid.dtype.itemsize == 8:
             if grid.max() > 2**53 or grid.min() < -(2**53):
@@ -125,19 +125,9 @@ def step_array(program: SimpleProgram, grid: np.ndarray) -> np.ndarray:
     offsets = cast(Offsets, program.neighborhood)
     boundary = program.space.boundary
     rule = program.rule
-    hook = rule.vectorized if isinstance(rule, Rule) else None
-    source = grid
-    if (
-        hook is None
-        and isinstance(boundary, Fixed)
-        and grid.dtype.kind in "biufc"
-        and type(_unwrap(boundary.value)) is not type(grid.dtype.type(0).item())
-    ):
-        # Scalar rules may distinguish a float exterior from integer cells.
-        source = grid.astype(object)
-    neighbors = gather_neighbors(source, offsets, boundary)
-    if hook is not None:
-        result = hook(neighbors, *rule.parameters)
+    if isinstance(rule, Rule) and rule.vectorized is not None:
+        neighbors = gather_neighbors(grid, offsets, boundary)
+        result = rule.vectorized(neighbors, *rule.parameters)
         if not isinstance(result, np.ndarray):
             raise TypeError("vectorized Rule must return an ndarray")
         if result.shape != grid.shape:
@@ -146,6 +136,15 @@ def step_array(program: SimpleProgram, grid: np.ndarray) -> np.ndarray:
             raise ValueError("Rule output is outside Alphabet")
         return _freeze_array(result) if result.dtype == object else result
 
+    source = grid
+    if (
+        isinstance(boundary, Fixed)
+        and grid.dtype.kind in "biufc"
+        and type(_unwrap(boundary.value)) is not type(grid.dtype.type(0).item())
+    ):
+        # Scalar rules may distinguish a float exterior from integer cells.
+        source = grid.astype(object)
+    neighbors = gather_neighbors(source, offsets, boundary)
     cells: list[object] = []
     # The explicit cell count also works for a Neighborhood with zero rows.
     for observed in neighbors.reshape(len(offsets), grid.size).T:

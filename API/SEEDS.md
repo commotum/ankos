@@ -1,112 +1,79 @@
 # Seeds
 
-## Definition
+The `ca.seeds` functions build initial [States](STATES.md). Each returns a
+complete `State` with an explicit integer time, normally `0`.
 
-A Seed is one concrete initial realization:
-
-```python
-@dataclass(frozen=True)
-class Seed:
-    shape: object
-    values: object
-    relations: object = ...
+```text
+seeds.dense(values, *, time=0, relations=...) -> State
+seeds.from_array(array, *, time=0, relations=...) -> State
+seeds.relational(values, relations, *, shape=None, time=0) -> State
 ```
 
-It contains:
+## Dense values
 
-- the realized shape or support;
-- a complete immutable value for every realized coordinate at one explicit
-  initial time;
-- optional plain relation data used by address-based Neighborhoods.
-
-For a finite t+1D realization:
+`seeds.dense` infers the spatial shape from rectangular nested lists or
+tuples. Each level supplies one axis. Axes must be nonempty. A scalar gives
+shape `()`. Mixed symbols can use object storage.
 
 ```python
-Seed(
-    shape=(5,),
-    values={
-        (0, 0): 0,
-        (0, 1): 0,
-        (0, 2): 1,
-        (0, 3): 0,
-        (0, 4): 0,
-    },
+from ca import seeds
+
+row = seeds.dense((0, 0, 1, 0, 0))
+grid = seeds.dense([[0, 1, 0], [1, 0, 1]], time=4)
+assert row.shape == (5,) and row.time == 0
+assert grid.shape == (2, 3) and grid[(1, 2)] == 1
+```
+
+## NumPy arrays
+
+`seeds.from_array` takes an `np.ndarray` and preserves its shape and dtype.
+`seeds.dense` uses the same path for array inputs. Both builders default
+`relations` to an empty mapping.
+
+```python
+import numpy as np
+from ca import seeds
+
+array = np.array([0, 1, 0], dtype=np.uint8)
+initial = seeds.from_array(array, time=7)
+array[1] = 0
+assert initial[(1,)] == 1
+assert initial.values.dtype == np.uint8
+assert not initial.values.flags.writeable
+```
+
+State copies writable arrays and can reuse read-only storage. For tuple-valued
+cells, fill an object array of the desired spatial shape so the tuples each
+occupy one cell.
+
+## Relational values
+
+`seeds.relational` takes a value mapping and a relation mapping. It normalizes
+each address to a one-component spatial tuple. Keys `"a"` and `("a",)`
+denote the same coordinate. Duplicates after normalization are invalid.
+
+```python
+from ca import seeds
+
+initial = seeds.relational(
+    values={"a": 1, ("b",): 0},
+    relations={"adjacent": {"a": ("b",), "b": ("a",)}},
+    time=4,
 )
+assert initial.shape == ("a", "b")
+assert initial.as_mapping() == {("a",): 1, ("b",): 0}
 ```
 
-The common dense case should not be rebuilt by every catalog family. A generic
-helper can derive shape and explicit initial coordinates from ordinary nested
-values:
+By default, `shape` lists the addresses in input order. Supply an explicit
+tuple to choose their enumeration order. Pass `{}` for `relations` when no
+named relation is needed.
 
-```python
-seed = seeds.dense((0, 0, 1, 0, 0))
-```
+## Why initialization stays separate
 
-This is the same complete finite row as the expanded mapping above. Family
-modules may provide named patterns such as a centered impulse, but those are
-thin conveniences over generic Seed construction rather than competing Seed
-representations.
+One [SimpleProgram](SIMPLEPROGRAM.md) can run on rows of different widths,
+different patterns or different starting times. The initial State supplies
+the concrete shape, values and relations. The program supplies the dynamics.
 
-For `(t, v)`, `shape` may be an ordered set of realized addresses rather than
-a Cartesian dimension tuple, with adjacency supplied as a mapping in
-`relations`.
-
-## Why shape belongs here
-
-A SimpleProgram can be fully specified before choosing a finite realization.
-The same coordinate and boundary laws may run on a 5-cell, 11-cell, or
-100-cell Seed. Concrete shape therefore varies with initial realization, not
-with the reusable program.
-
-Space still defines how the Seed's shape is interpreted and how exterior reads
-behave. Seed supplies the concrete extent.
-
-## Completeness
-
-A Seed assigns every realized coordinate exactly once at its initial time. It
-is not a sparse patch to be merged into mutable storage. The initial State is
-already the first complete slice of an Episode.
-
-Every Seed value must belong to the chosen Alphabet before execution. Its
-coordinate rank and support must match the chosen Space.
-
-These checks happen when `SimpleProgram` and Seed meet in a Trajectory.
-Relation data is validated when a relation-based Neighborhood reads it during
-execution. The Seed source does not need to know one exact Rule in advance.
-
-## Independence
-
-Seed is not a `SimpleProgram` field. Changing initial values or realized shape
-does not change the four selected dynamics components.
-
-A Seed also need not be generated for only one boundary variant. An 11x11
-binary Seed can be compatible with fixed-zero, fixed-one, or periodic Spaces,
-provided its values and coordinate rank satisfy each resulting program.
-
-## Optional plural source
-
-Use a Seed source when initial conditions or shapes genuinely vary:
-
-```python
-def seeds(shapes, random_keys):
-    for shape in shapes:
-        yield centered_impulse(shape)
-        for key in random_keys:
-            yield random_binary(shape, key)
-```
-
-The source may generate structured and random initial values over several
-shapes. Any random choice should already be resolved in each yielded Seed so
-the singular value remains definite and reproducible.
-
-No Seed-generator superclass or coupling to one Rule is required.
-
-## What Seed does not own
-
-Seed does not own:
-
-- boundary behavior;
-- coordinate axes or coordinate law;
-- Neighborhood or Rule;
-- rollout limit or execution resources;
-- successor States.
+`step`, `evolve` and `rollout` check rank, complete support and Alphabet
+membership when the program and State meet. A [relation Neighborhood](NEIGHBORHOODS.md)
+checks its named relation when it selects addresses.

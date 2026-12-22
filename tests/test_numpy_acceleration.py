@@ -163,6 +163,31 @@ def test_integer_widening_on_first_or_later_steps(start):
     assert huge.dtype == object and huge[0] == 2**80
 
 
+def test_vectorized_dtype_change_keeps_completed_steps_without_replaying():
+    inputs = []
+
+    def advance(neighbors):
+        inputs.append(neighbors[0, 0].item())
+        return neighbors[0] + (1 if neighbors[0, 0] < 2 else 0.25)
+
+    program = SimpleProgram(
+        spaces.cartesian(("t", "x")),
+        lambda value: True,
+        ((0,),),
+        Rule(
+            "advance",
+            lambda obs: obs[0] + (1 if obs[0] < 2 else 0.25),
+            vectorized=advance,
+        ),
+    )
+    episode = _parity(program, seeds.dense([0]), 5)
+    assert inputs == [0, 1, 2, 2.25, 2.5]
+    assert episode.states[2].values.dtype == np.int64
+    assert episode.states[3].values.dtype == np.float64
+    assert episode.states[-1][(0,)] == 2.75
+    assert all(not state.values.flags.writeable for state in episode.states)
+
+
 def test_tuple_cells_fixed_padding_and_pickle():
     cells = [("active", 0), ("inactive", 1)]
     alphabet = (*cells, ("bg", 0))
@@ -201,7 +226,7 @@ def test_lookup_table_big_endian_indexing_and_pickle(alphabet):
 
 
 def test_lookup_table_validation_and_singleton_alphabet():
-    for alphabet in ((), [0, 1], (0, 1, 0), (False, 0)):
+    for alphabet in ((), [0, 1], (0, 1, 0), (False, 0), ([1], [1])):
         with pytest.raises(ValueError):
             rules.lookup_table("bad", (0,), alphabet)
     for alphabet, length in (((0, 1), 0), ((0, 1), 3), ((0, 1, 2), 8), ((0,), 2)):
