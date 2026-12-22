@@ -45,6 +45,23 @@ def _unwrap(value: object) -> object:
     return value.item() if isinstance(value, np.generic) else value
 
 
+def _freeze_array(values: np.ndarray) -> np.ndarray:
+    """Share read-only storage unless a cell itself needs to be frozen."""
+
+    array = np.array(values, copy=True) if values.flags.writeable else values
+    if values.dtype == object:
+        # A read-only object array can still hold mutable Python containers.
+        for index, item in enumerate(values.flat):
+            frozen = _freeze(item)
+            if frozen is not item:
+                if array is values:
+                    array = values.copy()
+                array.flat[index] = frozen
+    if array is not values:
+        array.setflags(write=False)
+    return array
+
+
 def _box_shape(shape: object) -> tuple[int, ...]:
     if not isinstance(shape, tuple) or any(
         isinstance(size, bool) or not isinstance(size, int) or size <= 0
@@ -55,7 +72,8 @@ def _box_shape(shape: object) -> tuple[int, ...]:
 
 
 def _numeric_cells(
-    cells: list[object], dtype: np.dtype | None
+    cells: list[object],
+    dtype: np.dtype | None,
 ) -> np.ndarray | None:
     """Keep a native dtype only when it represents every output exactly."""
 
@@ -88,10 +106,9 @@ def _cell_array(
 
     array = _numeric_cells(cells, dtype)
     if array is None:
-        array = np.fromiter(map(_freeze, cells), dtype=object, count=len(cells))
-    array = array.reshape(shape)
+        array = np.fromiter(cells, dtype=object, count=len(cells))
     array.setflags(write=False)
-    return array
+    return array.reshape(shape)
 
 
 @dataclass(frozen=True, eq=False)
@@ -115,13 +132,7 @@ class State:
         if isinstance(values, np.ndarray):
             if _box_shape(shape) != values.shape:
                 raise ValueError("dense State shape must match values.shape")
-            if values.flags.writeable:
-                if values.dtype == object:
-                    items = (_freeze(item) for item in values.flat)
-                    values = np.fromiter(items, dtype=object).reshape(values.shape)
-                else:
-                    values = np.array(values, copy=True)
-                values.setflags(write=False)
+            values = _freeze_array(values)
         elif isinstance(values, Mapping):
             if not values:
                 raise ValueError("a State must contain at least one coordinate")

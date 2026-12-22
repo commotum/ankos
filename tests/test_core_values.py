@@ -130,6 +130,19 @@ def test_object_arrays_freeze_each_cell_without_expanding_tuple_values() -> None
     assert isinstance(restored[(1,)], MappingProxyType)
 
 
+def test_read_only_object_storage_can_still_contain_mutable_cells() -> None:
+    source = np.empty(1, dtype=object)
+    cell = [1, 2]
+    source[0] = cell
+    source.setflags(write=False)
+    state = seeds.from_array(source)
+    cell.append(3)
+
+    assert state[(0,)] == (1, 2)
+    assert not state.as_array().flags.writeable
+    assert pickle.loads(pickle.dumps(state)) == state
+
+
 def test_dense_builder_preserves_scalar_types_and_rectangular_shape() -> None:
     assert seeds.dense([True, False]).as_array().dtype == np.bool_
     assert seeds.dense(((1, 2), (3, 4))).as_array().dtype == np.int64

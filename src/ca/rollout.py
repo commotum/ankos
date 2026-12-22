@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from itertools import islice
 
 import numpy as np
 
 from .core import alphabets, neighborhoods, spaces
-from .core.states import State, _cell_array, _unwrap
+from .core.states import Coordinate, State, _cell_array, _unwrap
 from .simpleprograms import SimpleProgram
 
 
@@ -102,8 +102,10 @@ def step(program: SimpleProgram, state: State) -> State:
             raise ValueError(f"Rule output at {spatial!r} is outside Alphabet")
         cells.append(value)
 
+    values: np.ndarray | Mapping[Coordinate, object]
     if program.space.coordinates is spaces.box_coordinates and state.is_dense:
-        values = _cell_array(cells, state.as_array().shape)
+        array = state.as_array()
+        values = _cell_array(cells, array.shape, dtype=array.dtype)
     else:
         values = dict(zip(coordinates, cells))
     return State(

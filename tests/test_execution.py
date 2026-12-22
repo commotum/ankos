@@ -258,6 +258,20 @@ def test_dense_successors_preserve_mixed_symbols_and_tuple_cells() -> None:
     assert not later.as_array().flags.writeable
 
 
+def test_dense_successors_never_truncate_wider_rule_outputs() -> None:
+    for dtype, output in ((np.uint8, 256), (np.int64, 0.5), (np.float32, 0.1)):
+        program = SimpleProgram(
+            space=spaces.cartesian(("t", "x")),
+            alphabet=(0, output),
+            neighborhood=neighborhoods.current,
+            rule=lambda observed: output,
+        )
+        initial = seeds.from_array(np.array([0], dtype=dtype))
+        later = step(program, initial)
+        assert later.as_array().dtype == object
+        assert later[(0,)] == output
+
+
 def test_rule_output_outside_alphabet_is_rejected() -> None:
     program = _binary_line(boundary=Fixed(0), rule=lambda observed: 2)
     with pytest.raises(ValueError, match="Rule output.*outside Alphabet"):
