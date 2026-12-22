@@ -29,7 +29,13 @@ def accepts_array(alphabet: object, array: np.ndarray) -> bool:
             ) and symbols == tuple(range(len(symbols))):
                 return bool((array >= 0).all() and (array < len(symbols)).all())
         if all(isinstance(x, (bool, int, float)) for x in symbols):
-            return bool(np.isin(array, np.asarray(symbols)).all())
+            choices = np.asarray(symbols)
+            # Mixed numeric types can round adjacent integers to the same float.
+            if np.result_type(array, choices).kind == "f" and any(
+                abs(x) >= 2**53 for x in symbols
+            ):
+                choices = np.asarray(symbols, dtype=object)
+            return bool(np.isin(array, choices).all())
 
     return all(
         accepts(alphabet, value.item() if isinstance(value, np.generic) else value)

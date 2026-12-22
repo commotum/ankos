@@ -59,6 +59,9 @@ def _fixed_dtype(grid: np.ndarray, value: object) -> np.dtype:
         bounds = np.iinfo(grid.dtype)
         if bounds.min <= int(value) <= bounds.max:
             return grid.dtype
+        # Signed and unsigned 64-bit reads have no shared integer dtype.
+        if np.result_type(grid.dtype, scalar.dtype).kind == "f":
+            return np.dtype(object)
     dtype = np.result_type(grid.dtype, scalar.dtype)
     if dtype.kind in "fc":
         if scalar.dtype.kind in "iu" and scalar.astype(dtype).item() != int(value):
@@ -181,8 +184,11 @@ def rollout_numpy(program: SimpleProgram, initial: State, limit: int) -> Episode
             nxt = step_array(program, buffer[i - 1, ...])
             if nxt.dtype != buffer.dtype:
                 # Detach the completed prefix and keep the new dtype from here on.
-                states.extend(_state_at(initial, j, buffer[j, ...]) for j in range(1, i))
+                states.extend(
+                    _state_at(initial, j, buffer[j, ...]) for j in range(1, i)
+                )
                 states.append(_state_at(initial, i, nxt))
+                del buffer
                 break
             buffer[i] = nxt
         else:
