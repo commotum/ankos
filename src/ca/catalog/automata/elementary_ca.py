@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 
+import numpy as np
+
 from ...core import seeds as seed_values
 from ...core import spaces as space_values
 from ...core.rules import Rule
@@ -33,6 +35,16 @@ def _apply_rule(
     return table[pattern]
 
 
+def _apply_rule_vectorized(
+    neighbors: np.ndarray,
+    table: tuple[int, ...],
+) -> np.ndarray:
+    left, center, right = neighbors.astype(np.int64, copy=False)
+    pattern = (left << 2) | (center << 1) | right
+    outputs = np.asarray(table, dtype=np.int64)
+    return np.asarray(outputs[pattern])
+
+
 def rule(number: int) -> Rule:
     """Return one stable Wolfram-numbered elementary Rule."""
 
@@ -49,6 +61,7 @@ def rule(number: int) -> Rule:
         function=_apply_rule,
         parameters=(table,),
         index=number,
+        vectorized=_apply_rule_vectorized,
     )
 
 

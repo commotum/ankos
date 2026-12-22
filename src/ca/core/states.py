@@ -36,8 +36,10 @@ def _unfreeze(value: object) -> object:
     if isinstance(value, tuple):
         return tuple(_unfreeze(item) for item in value)
     if isinstance(value, np.ndarray) and value.dtype == object:
-        items = (_unfreeze(item) for item in value.flat)
-        return np.fromiter(items, dtype=object).reshape(value.shape)
+        array = np.empty(value.shape, dtype=object)
+        for index, item in enumerate(value.flat):
+            array.flat[index] = _unfreeze(item)
+        return array
     return value
 
 
@@ -89,7 +91,11 @@ def _numeric_cells(
     try:
         with np.errstate(over="raise"):
             array = np.array(cells, dtype=dtype)
-    except (OverflowError, FloatingPointError):
+    except OverflowError:
+        if dtype.kind in "iu" and dtype != np.dtype(np.int64):
+            return _numeric_cells(cells, np.dtype(np.int64))
+        return None
+    except FloatingPointError:
         return None
     if dtype.kind in "fc" and not np.array_equal(array, cells, equal_nan=True):
         return None
@@ -106,7 +112,8 @@ def _cell_array(
 
     array = _numeric_cells(cells, dtype)
     if array is None:
-        array = np.fromiter(cells, dtype=object, count=len(cells))
+        array = np.empty(len(cells), dtype=object)
+        array[:] = cells
     array.setflags(write=False)
     return array.reshape(shape)
 

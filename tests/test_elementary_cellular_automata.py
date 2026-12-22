@@ -44,7 +44,7 @@ def test_rule_30_rollout_and_seed_width_remain_independent() -> None:
     episode = rollout(program, initial, limit=2)
 
     assert episode.program is program
-    assert episode.states[0] is initial
+    assert episode.states[0] == initial
     assert tuple(state.time for state in episode.states) == (0, 1, 2)
     assert _row(episode.states[0], 7) == (0, 0, 0, 1, 0, 0, 0)
     assert _row(episode.states[1], 7) == (0, 0, 1, 1, 1, 0, 0)
@@ -63,7 +63,7 @@ def test_rollout_can_resume_at_any_intermediate_state() -> None:
 
     for index, state in enumerate(episode.states[:-2]):
         resumed = rollout(episode.program, state, limit=2)
-        assert resumed.states[0] is state
+        assert resumed.states[0] == state
         assert resumed.states == episode.states[index : index + 3]
         np.testing.assert_array_equal(
             resumed.to_array(), episode.to_array()[index : index + 3]

@@ -61,7 +61,7 @@ def test_cartesian_rollout_constructs_complete_immutable_slices() -> None:
     episode = rollout(program, initial, 2)
 
     assert episode.program is program
-    assert episode.states[0] is initial
+    assert episode.states[0] == initial
     assert tuple(episode.states[0].as_mapping().items()) == (
         ((0,), 1),
         ((1,), 0),
@@ -259,7 +259,11 @@ def test_dense_successors_preserve_mixed_symbols_and_tuple_cells() -> None:
 
 
 def test_dense_successors_never_truncate_wider_rule_outputs() -> None:
-    for dtype, output in ((np.uint8, 256), (np.int64, 0.5), (np.float32, 0.1)):
+    for dtype, output, expected_dtype in (
+        (np.uint8, 256, np.int64),
+        (np.int64, 0.5, object),
+        (np.float32, 0.1, object),
+    ):
         program = SimpleProgram(
             space=spaces.cartesian(("t", "x")),
             alphabet=(0, output),
@@ -268,7 +272,7 @@ def test_dense_successors_never_truncate_wider_rule_outputs() -> None:
         )
         initial = seeds.from_array(np.array([0], dtype=dtype))
         later = step(program, initial)
-        assert later.as_array().dtype == object
+        assert later.as_array().dtype == expected_dtype
         assert later[(0,)] == output
 
 

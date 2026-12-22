@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 
 def accepts(alphabet: object, value: object) -> bool:
     """Return whether a membership container or predicate admits one value."""
@@ -14,4 +16,25 @@ def accepts(alphabet: object, value: object) -> bool:
         raise TypeError("Alphabet must be a membership container or callable") from error
 
 
-__all__ = ["accepts"]
+def accepts_array(alphabet: object, array: np.ndarray) -> bool:
+    """Check every cell, using array operations for finite numeric Alphabets."""
+
+    if isinstance(alphabet, (tuple, list, frozenset)) and array.dtype.kind in "biuf":
+        symbols = tuple(alphabet)
+        if array.dtype.kind in "biu":
+            if symbols == (0, 1):
+                return bool(((array == 0) | (array == 1)).all())
+            if all(
+                isinstance(x, int) and not isinstance(x, bool) for x in symbols
+            ) and symbols == tuple(range(len(symbols))):
+                return bool((array >= 0).all() and (array < len(symbols)).all())
+        if all(isinstance(x, (bool, int, float)) for x in symbols):
+            return bool(np.isin(array, np.asarray(symbols)).all())
+
+    return all(
+        accepts(alphabet, value.item() if isinstance(value, np.generic) else value)
+        for value in array.flat
+    )
+
+
+__all__ = ["accepts", "accepts_array"]
