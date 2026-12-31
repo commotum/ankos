@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import product
-from math import prod
+from math import isnan, prod
 from types import MappingProxyType
 from typing import TypeGuard, overload
 
@@ -13,23 +13,47 @@ import numpy as np
 
 
 Coordinate = tuple[object, ...]
+_NO_RELATIONS: Mapping[str, object] = MappingProxyType({})
 
 
 def _is_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _freeze(value: object) -> object:
-    """Detach ordinary mutable containers without inventing semantic nodes."""
+def _check_array(values: np.ndarray) -> None:
+    if isinstance(values, np.ma.MaskedArray):
+        raise TypeError("MaskedArray values are unsupported, supply an unmasked array")
+    if values.dtype.fields is not None or values.dtype.kind == "V":
+        raise TypeError("structured and void dtypes are unsupported")
 
+
+def _unwrap(value: object) -> object:
+    if isinstance(value, np.void):
+        raise TypeError("structured and void cells are unsupported")
+    # item() would turn NaT into None and nanosecond timestamps into integers.
+    if isinstance(value, np.generic) and value.dtype.kind not in "mM":
+        return value.item()
+    return value
+
+
+def _freeze(value: object) -> object:
+    """Canonicalize a cell or relation, detaching even read-only proxies."""
+
+    value = _unwrap(value)
     if isinstance(value, Mapping):
-        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
-    if isinstance(value, (tuple, list)):
-        return tuple(_freeze(item) for item in value)
+        return MappingProxyType(
+            {_freeze(key): _freeze(item) for key, item in value.items()}
+        )
+    if isinstance(value, bytearray):
+        return bytes(value)
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return tuple(map(_freeze, value))
     if isinstance(value, (set, frozenset)):
-        return frozenset(_freeze(item) for item in value)
+        return frozenset(map(_freeze, value))
     if isinstance(value, np.ndarray):
-        return _freeze(value.tolist())
+        _check_array(value)
+        array = np.asarray(value)
+        return tuple(map(_freeze, array)) if array.ndim else _freeze(array[()])
     return value
 
 
@@ -48,42 +72,26 @@ def _unfreeze(value: object) -> object:
     return value
 
 
-def _unwrap(value: object) -> object:
-    return value.item() if isinstance(value, np.generic) else value
-
-
-def _is_frozen(value: object) -> bool:
-    if isinstance(value, MappingProxyType):
-        return all(map(_is_frozen, value.values()))
-    if isinstance(value, (tuple, frozenset)):
-        return all(map(_is_frozen, value))
-    return not isinstance(value, (Mapping, list, set, np.ndarray))
-
-
-def _read_only(values: np.ndarray) -> bool:
-    """A read-only view can still have a writable owner."""
-
-    base = values
-    while isinstance(base, np.ndarray):
-        if base.flags.writeable:
-            return False
-        base = base.base
-    return base is None or isinstance(base, bytes)
-
-
 def _freeze_array(values: np.ndarray) -> np.ndarray:
-    """Share read-only storage only when the cells are immutable too."""
+    """Snapshot external storage. A read-only owner can have writable siblings."""
 
-    if _read_only(values) and (
-        values.dtype != object or all(map(_is_frozen, values.flat))
-    ):
-        return values
+    _check_array(values)
     array = np.array(values, copy=True)
     if array.dtype == object:
-        for index, item in enumerate(values.flat):
+        for index, item in enumerate(array.flat):
             array.flat[index] = _freeze(item)
     array.setflags(write=False)
     return array
+
+
+def _native_equal(left: np.ndarray, right: np.ndarray) -> bool:
+    """Compare native arrays of the same category without hiding a component."""
+
+    if left.dtype.kind == "c":
+        return np.array_equal(left.real, right.real, equal_nan=True) and np.array_equal(
+            left.imag, right.imag, equal_nan=True
+        )
+    return np.array_equal(left, right, equal_nan=left.dtype.kind in "fmM")
 
 
 def _numeric_cells(
@@ -93,25 +101,24 @@ def _numeric_cells(
     """Keep a native dtype only when it represents every output exactly."""
 
     kind = type(cells[0])
-    if dtype is None or dtype.kind not in "biufc":
-        if kind not in (bool, int, float):
-            return None
-        dtype = np.dtype(np.int64 if kind is int else kind)
-    if type(dtype.type(0).item()) is not kind or any(
+    if kind not in (bool, int, float, complex) or any(
         type(cell) is not kind for cell in cells
     ):
+        return None
+    wide = np.dtype(np.int64 if kind is int else kind)
+    if dtype is None or dtype.kind not in "biufc":
+        dtype = wide
+    elif type(dtype.type(0).item()) is not kind:
         return None
     try:
         with np.errstate(over="raise"):
             array = np.array(cells, dtype=dtype)
-    except OverflowError:
-        if dtype.kind in "iu" and dtype != np.dtype(np.int64):
-            return _numeric_cells(cells, np.dtype(np.int64))
-        return None
-    except FloatingPointError:
-        return None
-    if dtype.kind in "fc" and not np.array_equal(array, cells, equal_nan=True):
-        return None
+    except (OverflowError, FloatingPointError):
+        return None if dtype == wide else _numeric_cells(cells, wide)
+    if dtype.kind in "fc" and dtype.itemsize < wide.itemsize:
+        exact = np.asarray(cells, dtype=wide)
+        if not _native_equal(array, exact):
+            return exact
     return array
 
 
@@ -138,29 +145,26 @@ def _stack_dtype(frames: Sequence[np.ndarray]) -> np.dtype:
     if len(dtypes) == 1:
         return dtypes.pop()
     kinds = {dtype.kind for dtype in dtypes}
-    if not kinds <= set("iufc") and kinds not in ({"U"}, {"S"}):
-        return np.dtype(object)
-
-    dtype = np.result_type(*dtypes)
-    if dtype.kind in "fc" and kinds.intersection("iu"):
-        # NumPy promotes int64 and uint64 together to float64.
-        if {"i", "u"} <= kinds:
-            return np.dtype(object)
-        for frame in frames:
-            if frame.dtype.kind in "iu" and frame.dtype.itemsize >= 8:
-                if frame.max().item() > 2**53 or frame.min().item() < -(2**53):
-                    return np.dtype(object)
-    return dtype
+    if kinds <= {"i", "u"}:
+        dtype = np.result_type(*dtypes)
+        # int64 and uint64 have no common native integer dtype.
+        return dtype if dtype.kind in "iu" else np.dtype(object)
+    if len(kinds) == 1 and kinds <= set("bfcUS"):
+        return np.result_type(*dtypes)
+    return np.dtype(object)
 
 
 def _stack_arrays(frames: Sequence[np.ndarray]) -> np.ndarray:
     """Pack spatial frames in order into a read-only spacetime block."""
 
-    first = frames[0].dtype
-    if all(frame.dtype == first for frame in frames):
-        array = np.stack(frames)
-    else:
-        array = np.stack(frames, dtype=_stack_dtype(frames))
+    dtype = _stack_dtype(frames)
+    array = np.stack(frames, dtype=dtype)
+    if dtype == object:
+        # NumPy's implicit datetime-to-object conversion loses NaT and units.
+        for i, frame in enumerate(frames):
+            if frame.dtype.kind in "mM":
+                for index, item in enumerate(frame.flat):
+                    array[i, ...].flat[index] = item
     array.setflags(write=False)
     return array
 
@@ -191,7 +195,12 @@ def _mapping_support(
 
     if not values:
         raise ValueError("a State must contain at least one coordinate")
-    slices: dict[int, set[Coordinate]] = {}
+    # Python considers (0,), (False,) and (0.0,) interchangeable dictionary
+    # keys. They cannot stand in for one another across Cartesian slices.
+    def address(point: Coordinate) -> tuple[Coordinate, tuple[bool, ...]]:
+        return point, tuple(map(_is_int, point))
+
+    slices: dict[int, set] = {}
     rank = None
     for key in values:
         if not isinstance(key, tuple) or not key:
@@ -202,7 +211,7 @@ def _mapping_support(
             rank = len(key)
         elif len(key) != rank:
             raise ValueError("State coordinates must have identical spatial rank")
-        slices.setdefault(key[0], set()).add(key[1:])
+        slices.setdefault(key[0], set()).add(address(key[1:]))
     if min(slices) != start_time or max(slices) != start_time + len(slices) - 1:
         raise ValueError("State times must be consecutive beginning at start_time")
 
@@ -212,26 +221,77 @@ def _mapping_support(
         support = tuple(support)
         if not support or any(not isinstance(point, tuple) for point in support):
             raise ValueError("State support must be a nonempty sequence of tuples")
-    expected = set(support)
-    if len(expected) != len(support):
+    if len(set(support)) != len(support):
         raise ValueError("State support must be unique")
+    expected = set(map(address, support))
     if any(points != expected for points in slices.values()):
         raise ValueError("State must have exactly the same support at every time")
     return support
 
 
-def _spatial_box_shape(state: State) -> tuple[int, ...]:
+def _mapped_box_shape(support: tuple[Coordinate, ...]) -> tuple[int, ...] | None:
     """Infer a complete, zero-based spatial box without expanding its volume."""
 
-    if isinstance(state.values, np.ndarray):
-        return state.values.shape[1:]
-    assert state.support is not None
-    if any(not _is_int(x) or x < 0 for point in state.support for x in point):
-        raise ValueError("Cartesian box coordinates must be nonnegative integers")
-    shape = tuple(max(axis) + 1 for axis in zip(*state.support))
-    if prod(shape) != len(state.support):
-        raise ValueError("State must cover the complete Cartesian box")
-    return shape
+    if any(not _is_int(x) or x < 0 for point in support for x in point):
+        return None
+    shape = tuple(max(axis) + 1 for axis in zip(*support))
+    return shape if prod(shape) == len(support) else None
+
+
+def _spatial_box_shape(state: State) -> tuple[int, ...]:
+    if state._box_shape is None:
+        raise ValueError("State must cover the complete Cartesian box of integer points")
+    return state._box_shape
+
+
+def _value_equal(left: object, right: object) -> bool:
+    """Compare canonical cells and relations, including nested missing values."""
+
+    if left is right:
+        return True
+    if isinstance(left, np.ndarray) and isinstance(right, np.ndarray):
+        if left.shape != right.shape:
+            return False
+        if left.dtype == right.dtype and left.dtype != object:
+            return _native_equal(left, right)
+        return all(
+            _value_equal(_unwrap(a), _unwrap(b)) for a, b in zip(left.flat, right.flat)
+        )
+    if isinstance(left, tuple) and isinstance(right, tuple):
+        return len(left) == len(right) and all(
+            _value_equal(a, b) for a, b in zip(left, right)
+        )
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        if len(left) != len(right):
+            return False
+        if left.keys() == right.keys():
+            return all(_value_equal(v, right[k]) for k, v in left.items())
+        # NaN keys can be equal here even when a dictionary lookup misses.
+        left, right = left.items(), right.items()
+    elif not (isinstance(left, frozenset) and isinstance(right, frozenset)):
+        temporal = (np.datetime64, np.timedelta64)
+        if isinstance(left, temporal) or isinstance(right, temporal):
+            return type(left) is type(right) and bool(
+                left == right or (np.isnat(left) and np.isnat(right))
+            )
+        if isinstance(left, complex) and isinstance(right, complex):
+            return _value_equal(left.real, right.real) and _value_equal(
+                left.imag, right.imag
+            )
+        if isinstance(left, float) and isinstance(right, float):
+            return left == right or (isnan(left) and isnan(right))
+        return bool(left == right)
+
+    # Match each unordered item once, even for distinct NaNs in the same set.
+    remaining = list(right)
+    for item in left:
+        for i, candidate in enumerate(remaining):
+            if _value_equal(item, candidate):
+                remaining.pop(i)
+                break
+        else:
+            return False
+    return not remaining
 
 
 @dataclass(frozen=True, eq=False)
