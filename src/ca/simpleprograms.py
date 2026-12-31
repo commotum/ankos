@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .core import alphabets
+from .core import alphabets, neighborhoods
 from .core.spaces import Fixed, Space
 
 
@@ -21,15 +21,13 @@ class SimpleProgram:
     def __post_init__(self) -> None:
         if not isinstance(self.space, Space):
             raise TypeError("SimpleProgram.space must be a Space")
-        if not callable(self.neighborhood) and not isinstance(
-            self.neighborhood, tuple
-        ):
-            raise TypeError("Neighborhood must be an offset tuple or callable")
-        if isinstance(self.neighborhood, tuple) and any(
-            not isinstance(offset, tuple) or len(offset) != len(self.space.axes) - 1
-            for offset in self.neighborhood
-        ):
-            raise ValueError("Neighborhood offsets must match Space spatial rank")
+        if isinstance(self.neighborhood, tuple):
+            for offset in self.neighborhood:
+                if not isinstance(offset, tuple) or len(offset) != self.space.ndim:
+                    raise ValueError("Neighborhood offsets must match Space rank")
+                neighborhoods._validate_dt(offset[0])
+        else:
+            neighborhoods.history_depth(self.neighborhood)
         if not callable(self.rule):
             raise TypeError("Rule must be callable")
 
@@ -38,6 +36,12 @@ class SimpleProgram:
             self.alphabet, boundary.value
         ):
             raise ValueError("fixed boundary value is not admitted by Alphabet")
+
+    @property
+    def history(self) -> int:
+        """The exact number of time slices needed to advance this program."""
+
+        return neighborhoods.history_depth(self.neighborhood)
 
 
 __all__ = ["SimpleProgram"]

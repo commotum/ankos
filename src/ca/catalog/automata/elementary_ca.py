@@ -16,9 +16,9 @@ from ...simpleprograms import SimpleProgram
 
 ALPHABET = (0, 1)
 NEIGHBORHOOD = (
-    (-1,),
-    (0,),
-    (1,),
+    (0, -1),
+    (0, 0),
+    (0, 1),
 )
 DEFAULT_SPACE = space_values.cartesian(
     ("t", "x"),
@@ -73,10 +73,10 @@ def rules(numbers: Iterable[int] = range(256)) -> Iterator[Rule]:
 
 
 def program(number: int, *, space: Space = DEFAULT_SPACE) -> SimpleProgram:
-    """Return one definite finite ECA SimpleProgram in a selected t+1D Space."""
+    """Return one definite finite ECA SimpleProgram on a Cartesian line."""
 
-    if space.axes != ("t", "x"):
-        raise ValueError("elementary CA requires a t+1D Space")
+    if space.spatial_ndim != 1 or space.coordinates is not space_values.box_coordinates:
+        raise ValueError("elementary CA requires a 1D Cartesian Space")
 
     return SimpleProgram(
         space=space,
@@ -109,7 +109,7 @@ def centered_seed(width: int) -> State:
     ):
         raise ValueError("centered ECA seed width must be a positive odd integer")
     center = width // 2
-    return seed_values.dense([int(x == center) for x in range(width)])
+    return seed_values.dense([[int(x == center) for x in range(width)]])
 
 
 def centered_seeds(widths: Iterable[int]) -> Iterator[State]:

@@ -1,4 +1,4 @@
-"""Primitive, coordinate-first simple-program values."""
+"""Primitive, spacetime-first simple-program values."""
 
 from . import catalog, simpleprograms
 from .core import Clamp, Fixed, Periodic, Reflective, Rule, Space, State

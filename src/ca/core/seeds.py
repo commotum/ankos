@@ -1,13 +1,13 @@
-"""Builders for initial States."""
+"""Builders for initial spacetime blocks."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
 import numpy as np
 
-from .states import Coordinate, State, _cell_array, _unwrap
+from .states import Coordinate, State, _cell_array, _is_int, _unwrap
 
 
 _NO_RELATIONS: Mapping[str, object] = MappingProxyType({})
@@ -16,17 +16,19 @@ _NO_RELATIONS: Mapping[str, object] = MappingProxyType({})
 def dense(
     values: object,
     *,
-    time: int = 0,
+    start_time: int = 0,
     relations: Mapping[str, object] = _NO_RELATIONS,
 ) -> State:
-    """Build a rectangular State from nested lists, tuples, or an array.
+    """Build a rectangular State with time on the first axis.
 
     Each nested sequence describes an axis. For tuple-valued cells, supply
-    an object array with the desired spatial shape.
+    an object array with the desired spacetime shape.
     """
 
     if isinstance(values, np.ndarray):
-        return from_array(values, time=time, relations=relations)
+        return State(start_time, values, relations=relations)
+    if not isinstance(values, (list, tuple)):
+        raise ValueError("dense State requires a time axis")
 
     cells: list[object] = []
 
@@ -42,44 +44,31 @@ def dense(
         return ()
 
     shape = visit(values)
-    array = _cell_array(cells, shape)
-    return State(time=time, shape=shape, values=array, relations=relations)
-
-
-def from_array(
-    array: np.ndarray,
-    *,
-    time: int = 0,
-    relations: Mapping[str, object] = _NO_RELATIONS,
-) -> State:
-    """Build a dense State with the array's shape and dtype."""
-
-    if not isinstance(array, np.ndarray):
-        raise TypeError("from_array requires a NumPy array")
-    return State(time=time, shape=array.shape, values=array, relations=relations)
+    return State(start_time, _cell_array(cells, shape), relations=relations)
 
 
 def relational(
-    values: Mapping[object, object],
+    values: Mapping[Coordinate, object],
     relations: Mapping[str, object],
     *,
-    shape: tuple[object, ...] | None = None,
-    time: int = 0,
+    vertices: Sequence[object] | None = None,
+    start_time: int | None = None,
 ) -> State:
-    """Build a State with one spatial axis of ordered addresses."""
+    """Build a State keyed by (time, vertex) with ordered vertex support."""
 
     if not isinstance(values, Mapping):
         raise TypeError("relational values must be a mapping")
-    normalized: dict[Coordinate, object] = {}
-    for address, value in values.items():
-        if isinstance(address, tuple) and len(address) == 1:
-            address = address[0]
-        if (address,) in normalized:
-            raise ValueError("relational addresses must be unique")
-        normalized[(address,)] = value
-    if shape is None:
-        shape = tuple(coordinate[0] for coordinate in normalized)
-    return State(time=time, shape=shape, values=normalized, relations=relations)
+    if not values:
+        raise ValueError("relational values must be nonempty")
+    if any(
+        not isinstance(key, tuple) or len(key) != 2 or not _is_int(key[0])
+        for key in values
+    ):
+        raise ValueError("relational keys must be (t, v) pairs with integer time")
+    if start_time is None:
+        start_time = min(t for t, _ in values)
+    support = None if vertices is None else tuple((v,) for v in vertices)
+    return State(start_time, values, support, relations)
 
 
-__all__ = ["dense", "from_array", "relational"]
+__all__ = ["dense", "relational"]

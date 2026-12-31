@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from math import prod
 from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
@@ -10,7 +11,15 @@ import numpy as np
 from .core import alphabets, spaces
 from .core.rules import Rule
 from .core.spaces import Boundary, Clamp, Fixed, Periodic, Reflective
-from .core.states import State, _cell_array, _freeze_array, _unwrap
+from .core.states import (
+    State,
+    _cell_array,
+    _frames,
+    _freeze_array,
+    _shift_window,
+    _stack_arrays,
+    _unwrap,
+)
 from .simpleprograms import SimpleProgram
 
 if TYPE_CHECKING:
@@ -138,14 +147,12 @@ def _indexed_neighbors(
     return np.stack(reads)
 
 
-def gather_neighbors(
+def _spatial_neighbors(
     grid: np.ndarray, offsets: Offsets, boundary: Boundary
 ) -> np.ndarray:
     """Stack reads at x + offset, keeping the Neighborhood order."""
 
-    if not offsets:
-        return np.empty((0, *grid.shape), dtype=grid.dtype)
-    if grid.ndim == 0 or not any(map(any, offsets)):
+    if not any(map(any, offsets)):
         return np.stack([grid] * len(offsets))
     if boundary is None:
         raise KeyError("Neighborhood reads outside realized support")
@@ -167,86 +174,120 @@ def gather_neighbors(
     )
 
 
-def step_array(program: SimpleProgram, grid: np.ndarray) -> np.ndarray:
-    """Advance a validated dense grid with either the hook or the scalar Rule."""
+def gather_neighbors(
+    window: np.ndarray, offsets: Offsets, boundary: Boundary
+) -> np.ndarray:
+    """Gather detached spatial frames in the exact order of the offsets."""
+
+    if not offsets:
+        return np.empty((0, *window.shape[1:]), dtype=window.dtype)
+    spatial = tuple(offset[1:] for offset in offsets)
+    if not any(map(any, spatial)):
+        indices = [-1 + offset[0] for offset in offsets]
+        return window[indices].copy()
+    if all(offset[0] == 0 for offset in offsets):
+        return _spatial_neighbors(window[-1], spatial, boundary)
+
+    groups: dict[int, list[int]] = {}
+    for i, offset in enumerate(offsets):
+        groups.setdefault(offset[0], []).append(i)
+    reads: dict[int, np.ndarray] = {}
+    for dt, indices in groups.items():
+        displacements = tuple(spatial[i] for i in indices)
+        group = _spatial_neighbors(window[-1 + dt], displacements, boundary)
+        reads.update(zip(indices, group))
+
+    # Fixed padding can promote just one group. The stack owns fresh storage.
+    neighbors = _stack_arrays([reads[i] for i in range(len(offsets))])
+    neighbors.setflags(write=True)
+    return neighbors
+
+
+def step_frame_array(program: SimpleProgram, window: np.ndarray) -> np.ndarray:
+    """Compute one spatial frame from a validated history window."""
 
     offsets = cast(Offsets, program.neighborhood)
     boundary = program.space.boundary
+    shape = window.shape[1:]
     rule = program.rule
     if isinstance(rule, Rule) and rule.vectorized is not None:
-        neighbors = gather_neighbors(grid, offsets, boundary)
+        neighbors = gather_neighbors(window, offsets, boundary)
         result = rule.vectorized(neighbors, *rule.parameters)
         if not isinstance(result, np.ndarray):
             raise TypeError("vectorized Rule must return an ndarray")
-        if result.shape != grid.shape:
-            raise ValueError("vectorized Rule output shape must match the grid")
+        if result.shape != shape:
+            raise ValueError("vectorized Rule output shape must match the spatial grid")
         if not alphabets.accepts_array(program.alphabet, result):
             raise ValueError("Rule output is outside Alphabet")
         return _freeze_array(result) if result.dtype == object else result
 
-    source = grid
+    source = window
     if (
         isinstance(boundary, Fixed)
-        and grid.dtype.kind in "biufc"
-        and type(_unwrap(boundary.value)) is not type(grid.dtype.type(0).item())
+        and window.dtype.kind in "biufc"
+        and type(_unwrap(boundary.value)) is not type(window.dtype.type(0).item())
     ):
         # Scalar rules may distinguish a float exterior from integer cells.
-        source = grid.astype(object)
+        source = window.astype(object)
     neighbors = gather_neighbors(source, offsets, boundary)
     cells: list[object] = []
     # The explicit cell count also works for a Neighborhood with zero rows.
-    for observed in neighbors.reshape(len(offsets), grid.size).T:
+    for observed in neighbors.reshape(len(offsets), prod(shape)).T:
         value = rule(tuple(map(_unwrap, observed)))
         if not alphabets.accepts(program.alphabet, value):
             raise ValueError("Rule output is outside Alphabet")
         cells.append(_unwrap(value))
-    return _cell_array(cells, grid.shape, dtype=grid.dtype)
-
-
-def _state_at(initial: State, index: int, values: np.ndarray) -> State:
-    # State freezes writable outputs and reuses read-only buffer views.
-    return State(initial.time + index, initial.shape, values, initial.relations)
+    return _cell_array(cells, shape, dtype=window.dtype)
 
 
 def step_numpy(program: SimpleProgram, state: State) -> State:
-    return _state_at(state, 1, step_array(program, state.as_array()))
+    window = state.as_array()
+    frame = step_frame_array(program, window)
+    return State(
+        state.start_time + 1, _shift_window(window, frame), relations=state.relations
+    )
 
 
 def rollout_numpy(program: SimpleProgram, initial: State, limit: int) -> Episode:
-    """Record a validated rollout, sharing one time-major buffer when possible."""
+    """Record the entire timeline in one buffer while the dtype is stable."""
 
     from .rollout import Episode
 
     if limit == 0:
-        return Episode(program, (initial,))
+        return Episode(program, initial)
 
-    grid = initial.as_array()
-    first = step_array(program, grid)
-    states = [initial]
-    if limit >= 2 and first.dtype == grid.dtype and first.dtype != object:
-        buffer = np.empty((limit + 1, *grid.shape), dtype=first.dtype)
-        buffer[0] = grid
-        buffer[1] = first
-        for i in range(2, limit + 1):
-            nxt = step_array(program, buffer[i - 1, ...])
-            if nxt.dtype != buffer.dtype:
-                # Detach the completed prefix and keep the new dtype from here on.
-                states.extend(
-                    _state_at(initial, j, buffer[j, ...]) for j in range(1, i)
-                )
-                states.append(_state_at(initial, i, nxt))
-                del buffer
-                break
-            buffer[i] = nxt
-        else:
-            buffer.setflags(write=False)
-            return Episode(
-                program,
-                tuple(_state_at(initial, i, buffer[i, ...]) for i in range(limit + 1)),
-            )
+    window = initial.as_array()
+    history = len(initial)
+    total = history + limit
+    buffer = None
+    frames: list[np.ndarray] = []
+    if window.dtype == object:
+        frames = _frames(window)
     else:
-        states.append(_state_at(initial, 1, first))
+        buffer = np.empty((total, *window.shape[1:]), dtype=window.dtype)
+        buffer[:history] = window
 
-    while len(states) <= limit:
-        states.append(step_numpy(program, states[-1]))
-    return Episode(program, tuple(states))
+    for i in range(history, total):
+        if buffer is not None:
+            window = buffer[i - history : i]
+        frame = step_frame_array(program, window)
+        if buffer is not None:
+            if frame.dtype == buffer.dtype:
+                buffer[i] = frame
+                continue
+            # Keep the completed prefix and the new frame. Never replay a hook.
+            prefix = buffer[:i].copy()
+            frames = _frames(prefix)
+            window = prefix[-history:]
+            buffer = None
+
+        frame = _freeze_array(frame)
+        frames.append(frame)
+        if i + 1 < total:
+            window = _shift_window(window, frame)
+
+    if buffer is None:
+        buffer = _stack_arrays(frames)
+    else:
+        buffer.setflags(write=False)
+    return Episode(program, State(initial.start_time, buffer, relations=initial.relations))

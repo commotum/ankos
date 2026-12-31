@@ -2,83 +2,122 @@
 
 from __future__ import annotations
 
-from ca import State, neighborhoods, seeds, selector
+import pytest
+
+from ca import SimpleProgram, State, neighborhoods, seeds, selector, spaces
 
 
 def _relational_state(adjacency: dict[str, list[str]]) -> State:
     return seeds.relational(
-        values={"a": 0, "b": 1, "c": 0},
+        values={(7, "a"): 0, (7, "b"): 1, (7, "c"): 0},
         relations={"edge": adjacency},
-        time=7,
     )
 
 
 def test_resolve_accepts_offsets_and_address_functions() -> None:
-    state = seeds.dense((0, 1), time=4)
-
-    assert neighborhoods.resolve(((-1,), (0,), (1,)), (10,), state) == (
-        (9,),
-        (10,),
-        (11,),
+    state = seeds.dense([[0, 1], [1, 0]], start_time=3)
+    offsets = ((0, -1), (-1, 0), (0, 1))
+    assert neighborhoods.resolve(offsets, (4, 10), state) == (
+        (4, 9),
+        (3, 10),
+        (4, 11),
     )
-    assert neighborhoods.resolve(neighborhoods.current, (1,), state) == ((1,),)
+    assert neighborhoods.resolve(neighborhoods.current, (4, 1), state) == ((4, 1),)
+    assert neighborhoods.history_depth(offsets) == 2
+    assert neighborhoods.history_depth(()) == 1
+    assert neighborhoods.history_depth(neighborhoods.current) == 1
 
 
-def test_callable_neighborhood_receives_state_and_must_preserve_rank() -> None:
-    state = seeds.dense([[0, 1]], time=5)
+@pytest.mark.parametrize(
+    "address, message",
+    [
+        ((1,), "rank"),
+        ((5, 0, 1), "rank"),
+        ([4, 0], "rank"),
+        ((True, 0), "integer"),
+        ((5.0, 0), "integer"),
+        ((3, 0), "history"),
+        ((6, 0), "history"),
+    ],
+)
+def test_callable_neighborhood_must_preserve_rank_and_causality(address, message):
+    state = seeds.dense([[1, 0], [0, 1]], start_time=4)
 
-    def wrong_rank(
-        source: tuple[object, ...], current: State
-    ) -> tuple[tuple[object, ...], ...]:
-        assert source == (0, 1)
+    def select(source, current):
+        assert source == (5, 1)
         assert current is state
-        return ((current.time, *source),)
+        return (address,)
 
-    try:
-        neighborhoods.resolve(wrong_rank, (0, 1), state)
-    except ValueError as error:
-        assert "wrong rank" in str(error)
-    else:
-        raise AssertionError("a time-prefixed address was accepted")
+    with pytest.raises(ValueError, match=message):
+        neighborhoods.resolve(select, (5, 1), state)
 
 
-def test_ball_is_a_definite_ordered_spatial_neighborhood() -> None:
-    assert neighborhoods.ball(
-        spatial_rank=2,
-        radius=1,
-        metric=selector.taxicab,
-    ) == (
-        (-1, 0),
-        (0, -1),
-        (0, 0),
-        (0, 1),
-        (1, 0),
+def test_ball_shell_and_lags_keep_spatial_order_at_each_time() -> None:
+    assert neighborhoods.ball(spatial_ndim=2, radius=1, metric=selector.taxicab) == (
+        (0, -1, 0),
+        (0, 0, -1),
+        (0, 0, 0),
+        (0, 0, 1),
+        (0, 1, 0),
     )
+    assert neighborhoods.ball(1, 1) == ((0, -1), (0, 0), (0, 1))
+    assert neighborhoods.ball(1, 0, dt=-1) == ((-1, 0),)
+    assert neighborhoods.shell(1, 1, dt=-2) == ((-2, -1), (-2, 1))
+    assert neighborhoods.ball(0, 2) == ((0,),)
+    assert neighborhoods.shell(0, 1) == ()
+    assert neighborhoods.lags(0, -2, -2) == ((0,), (-2,), (-2,))
+    assert neighborhoods.lags(-1, 0, spatial_ndim=2) == ((-1, 0, 0), (0, 0, 0))
+    assert neighborhoods.lags() == ()
+
+
+@pytest.mark.parametrize("invalid", [1, True, False, -1.0, "0"])
+def test_relative_times_must_be_nonpositive_integers(invalid):
+    for builder in (neighborhoods.ball, neighborhoods.shell):
+        with pytest.raises(ValueError, match="dt"):
+            builder(1, 0, dt=invalid)
+    with pytest.raises(ValueError, match="dt"):
+        neighborhoods.lags(0, invalid)
+    with pytest.raises(ValueError, match="dt"):
+        SimpleProgram(spaces.cartesian(("t",)), (0, 1), ((invalid,),), sum)
+
+
+@pytest.mark.parametrize("invalid", [-1, True, False, 1.0])
+def test_spatial_dimension_must_be_a_nonnegative_integer(invalid):
+    for builder in (neighborhoods.ball, neighborhoods.shell):
+        with pytest.raises(ValueError, match="spatial_ndim"):
+            builder(invalid, 1)
+    with pytest.raises(ValueError, match="spatial_ndim"):
+        neighborhoods.lags(0, spatial_ndim=invalid)
+
+
+@pytest.mark.parametrize("history", [0, -1, True, False, 1.5, None])
+def test_declared_callable_history_must_be_a_positive_integer(history):
+    def select(source, state):
+        return (source,)
+
+    select.history = history
+    with pytest.raises(ValueError, match="positive integer"):
+        neighborhoods.history_depth(select)
+    with pytest.raises(ValueError, match="positive integer"):
+        SimpleProgram(spaces.cartesian(("t",)), (0, 1), select, sum)
 
 
 def test_relation_neighborhood_uses_state_data_and_preserves_order() -> None:
     state = _relational_state({"a": ["b"], "b": ["c", "a"], "c": ["b"]})
     edge = neighborhoods.relation("edge")
 
-    assert neighborhoods.resolve(edge, ("b",), state) == (("c",), ("a",))
+    assert edge.history == 1
+    assert neighborhoods.resolve(edge, (7, "b"), state) == ((7, "c"), (7, "a"))
+    with pytest.raises(ValueError, match="source"):
+        edge(("b",), state)
 
 
 def test_relation_neighborhood_requires_a_complete_relation() -> None:
     state = _relational_state({"a": ["b"], "b": ["a"]})
-
-    try:
-        neighborhoods.resolve(neighborhoods.adjacent, ("b",), state)
-    except ValueError as error:
-        assert "does not supply relation" in str(error)
-    else:
-        raise AssertionError("a missing relation was accepted")
-
-    try:
-        neighborhoods.resolve(neighborhoods.relation("edge"), ("b",), state)
-    except ValueError as error:
-        assert "every realized address" in str(error)
-    else:
-        raise AssertionError("an incomplete relation was accepted")
+    with pytest.raises(ValueError, match="does not supply relation"):
+        neighborhoods.resolve(neighborhoods.adjacent, (7, "b"), state)
+    with pytest.raises(ValueError, match="every realized address"):
+        neighborhoods.resolve(neighborhoods.relation("edge"), (7, "b"), state)
 
 
 def test_relation_neighborhood_rejects_targets_outside_realized_support() -> None:
@@ -86,10 +125,6 @@ def test_relation_neighborhood_rejects_targets_outside_realized_support() -> Non
         {"a": ["b"], "b": ["c", "missing"], "c": ["b"]}
     )
     edge = neighborhoods.relation("edge")
-
-    try:
-        neighborhoods.resolve(edge, ("b",), state)
-    except ValueError as error:
-        assert "outside State support" in str(error)
-    else:
-        raise AssertionError("relation target outside support was accepted")
+    for vertex in ("a", "b"):
+        with pytest.raises(ValueError, match="outside State support"):
+            neighborhoods.resolve(edge, (7, vertex), state)

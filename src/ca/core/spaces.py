@@ -2,28 +2,27 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import product
 
-from .states import Coordinate, State, _box_shape
+from .states import Coordinate, State, _is_int, _spatial_box_shape
 
 
 def box_coordinates(state: State) -> tuple[tuple[int, ...], ...]:
-    """Enumerate a finite zero-based Cartesian box supplied by State shape."""
+    """Enumerate the spatial box for one time slice."""
 
-    shape = _box_shape(state.shape)
-    return tuple(product(*(range(size) for size in shape)))
+    return tuple(product(*map(range, _spatial_box_shape(state))))
 
 
 def _box_axes(address: Coordinate, state: State) -> Iterator[tuple[int, int]]:
     """Pair each integer address component with its axis size."""
 
-    shape = _box_shape(state.shape)
+    shape = _spatial_box_shape(state)
     if len(address) != len(shape):
         raise ValueError("address rank does not match box State shape")
     for value, size in zip(address, shape):
-        if isinstance(value, bool) or not isinstance(value, int):
+        if not _is_int(value):
             raise TypeError("box addresses must contain integers")
         yield value, size
 
@@ -123,6 +122,14 @@ class Space:
         if not callable(self.coordinates):
             raise TypeError("Space coordinates must be callable")
 
+    @property
+    def ndim(self) -> int:
+        return len(self.axes)
+
+    @property
+    def spatial_ndim(self) -> int:
+        return self.ndim - 1
+
 
 def fixed(value: object) -> Fixed:
     """Return a fixed exterior boundary."""
@@ -164,18 +171,13 @@ def cartesian(
     return Space(axes=axes, boundary=boundary, coordinates=box_coordinates)
 
 
-def relation_coordinates(state: State) -> tuple[tuple[object], ...]:
+def relation_coordinates(state: State) -> tuple[Coordinate, ...]:
     """Enumerate stable addresses from an ordered State support."""
 
-    if isinstance(state.shape, Mapping):
-        support = tuple(state.shape)
-    elif isinstance(state.shape, tuple):
-        support = state.shape
-    else:
-        raise ValueError("relational State shape must be a tuple or mapping")
-    if not support or len(set(support)) != len(support):
-        raise ValueError("relational State support must be nonempty and unique")
-    return tuple((address,) for address in support)
+    support = state.support
+    if not support or any(len(point) != 1 for point in support):
+        raise ValueError("relational State support must contain (vertex,) tuples")
+    return support
 
 
 def relational(
@@ -185,26 +187,34 @@ def relational(
 ) -> Space:
     """Return a Space over the ordered addresses in each State."""
 
+    if len(axes) != 2:
+        raise ValueError("relational Space requires time and one vertex axis")
     return Space(axes=axes, boundary=boundary, coordinates=relation_coordinates)
 
 
 def read(space: Space, state: State, coordinate: Coordinate) -> object:
-    """Read one spatial address through a Space's exact boundary law."""
+    """Check absolute time before applying a boundary to the spatial address."""
 
-    if not isinstance(coordinate, tuple) or len(coordinate) != len(space.axes) - 1:
+    if not isinstance(coordinate, tuple) or len(coordinate) != space.ndim:
         raise ValueError("read coordinate does not match Space axes")
+    t = coordinate[0]
+    if not _is_int(t):
+        raise ValueError("read time must be an integer")
+    if t < state.start_time or t > state.time:
+        raise KeyError(f"time {t!r} is outside State history")
     if coordinate in state:
         return state[coordinate]
 
+    spatial = coordinate[1:]
     if space.coordinates is not box_coordinates or not state.is_dense:
-        if coordinate in set(space.coordinates(state)):
-            raise ValueError("current State is incomplete at a realized coordinate")
+        if spatial in set(space.coordinates(state)):
+            raise ValueError("State is incomplete at a realized coordinate")
 
     boundary = space.boundary
     if isinstance(boundary, Fixed):
         return boundary.value
     if isinstance(boundary, (Periodic, Reflective, Clamp)):
-        target = boundary.normalize(coordinate, state)
+        target = (t, *boundary.normalize(spatial, state))
         if target not in state:
             raise ValueError("Space normalization did not resolve to realized support")
         return state[target]

@@ -1,10 +1,10 @@
-"""Construct complete immutable States and record finite Episodes."""
+"""Advance immutable history windows and record finite Episodes."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
-from itertools import islice
+from dataclasses import dataclass
+from typing import overload
 
 import numpy as np
 
@@ -16,114 +16,122 @@ from ._numpy import (
     validate_backend,
 )
 from .core import alphabets, neighborhoods, spaces
-from .core.states import Coordinate, State, _cell_array, _unwrap
+from .core.spaces import Space
+from .core.states import (
+    Coordinate,
+    State,
+    _cell_array,
+    _frames,
+    _is_int,
+    _shift_window,
+    _stack_arrays,
+    _unwrap,
+)
 from .simpleprograms import SimpleProgram
-
-
-def _shared_buffer(states: tuple[State, ...]) -> np.ndarray | None:
-    """Recognize a complete, ordered sequence of slices of one time buffer."""
-
-    first = states[0].values
-    if not isinstance(first, np.ndarray) or not isinstance(first.base, np.ndarray):
-        return None
-    base = first.base
-    if (
-        base.flags.writeable
-        or not base.flags.c_contiguous
-        or base.shape != (len(states), *first.shape)
-    ):
-        return None
-    start = base.ctypes.data
-    for i, state in enumerate(states):
-        view = state.values
-        if (
-            not isinstance(view, np.ndarray)
-            or view.base is not base
-            or view.dtype != base.dtype
-            or view.shape != first.shape
-            or view.strides != base.strides[1:]
-            or view.ctypes.data != start + i * base.strides[0]
-        ):
-            return None
-    return base
 
 
 @dataclass(frozen=True)
 class Episode:
-    """One SimpleProgram and the consecutive States produced by its rollout."""
+    """One SimpleProgram and the complete spacetime block of a finite run."""
 
     program: SimpleProgram
-    states: tuple[State, ...]
-    _buffer: np.ndarray | None = field(init=False, repr=False, compare=False)
+    data: State
 
     def __post_init__(self) -> None:
         if not isinstance(self.program, SimpleProgram):
             raise TypeError("Episode.program must be a SimpleProgram")
-        if not isinstance(self.states, tuple) or not all(
-            isinstance(state, State) for state in self.states
-        ):
-            raise TypeError("Episode.states must be a tuple of States")
-        if not self.states:
-            raise ValueError("Episode must contain at least its initial State")
-        if any(
-            later.time != earlier.time + 1
-            for earlier, later in zip(self.states, self.states[1:])
-        ):
-            raise ValueError("Episode States must have consecutive explicit times")
-        object.__setattr__(self, "_buffer", _shared_buffer(self.states))
+        if not isinstance(self.data, State):
+            raise TypeError("Episode.data must be a State")
 
-    def __reduce__(self) -> tuple[type[Episode], tuple[object, ...]]:
-        # Recompute the view relationship instead of serializing a second array.
-        return Episode, (self.program, self.states)
+    @property
+    def values(self) -> np.ndarray | Mapping[Coordinate, object]:
+        return self.data.values
+
+    @property
+    def start_time(self) -> int:
+        return self.data.start_time
+
+    @property
+    def time(self) -> int:
+        return self.data.time
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return self.data.shape
+
+    @property
+    def relations(self) -> Mapping[str, object]:
+        return self.data.relations
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    @overload
+    def __getitem__(self, key: slice) -> State: ...
+
+    @overload
+    def __getitem__(self, key: Coordinate) -> object: ...
+
+    def __getitem__(self, key: Coordinate | slice) -> object:
+        return self.data[key]
 
     def to_array(self) -> np.ndarray:
-        """Stack the spatial slices along a leading time axis."""
+        """Return the complete read-only Cartesian timeline."""
 
-        if self._buffer is not None:
-            return self._buffer
-        array = np.stack([state.as_array() for state in self.states])
-        array.setflags(write=False)
-        return array
+        return self.data.as_array()
+
+
+def _support(space: Space, state: State) -> set[Coordinate]:
+    spatial = tuple(space.coordinates(state))
+    if any(
+        not isinstance(item, tuple) or len(item) != space.spatial_ndim for item in spatial
+    ):
+        raise ValueError("realized coordinates do not match Space axes")
+    expected = set(spatial)
+    if len(expected) != len(spatial):
+        raise ValueError("Space produced duplicate realized coordinates")
+    return expected
 
 
 def validate_state(program: SimpleProgram, state: State) -> None:
-    """Require exactly the realized support and values admitted by a program."""
+    """Check the exact history, realized support and values required to step."""
 
     if not isinstance(program, SimpleProgram):
         raise TypeError("program must be a SimpleProgram")
     if not isinstance(state, State):
         raise TypeError("state must be a State")
 
-    spatial_rank = len(program.space.axes) - 1
-    if program.space.coordinates is spaces.box_coordinates and state.is_dense:
+    history = program.history
+    if len(state) != history:
+        raise ValueError(
+            f"program requires exactly {history} history slice(s), got {len(state)}"
+        )
+    space = program.space
+    if space.coordinates is spaces.box_coordinates and state.is_dense:
         array = state.as_array()
-        if array.ndim != spatial_rank:
+        if array.ndim != space.ndim:
             raise ValueError("dense State rank does not match Space axes")
-        if state.shape != array.shape:
-            raise ValueError("dense State shape must match values.shape")
         if not alphabets.accepts_array(program.alphabet, array):
             raise ValueError("State values outside Alphabet")
         return
 
-    spatial = tuple(program.space.coordinates(state))
-    if any(
-        not isinstance(item, tuple) or len(item) != spatial_rank for item in spatial
-    ):
-        raise ValueError("realized coordinates do not match Space axes")
-    expected = set(spatial)
-    if len(expected) != len(spatial):
-        raise ValueError("Space produced duplicate realized coordinates")
-    mapping = state.as_mapping()
-    actual = set(mapping)
+    # State guarantees this support at every time. A custom enumerator must
+    # agree on the entire window and on each slice viewed in isolation.
+    expected = _support(space, state)
+    actual = set(state.support if state.support is not None else spaces.box_coordinates(state))
     if actual != expected:
-        missing = len(expected - actual)
-        extra = len(actual - expected)
         raise ValueError(
             "State must cover the complete realized Space support "
-            f"(missing={missing}, extra={extra})"
+            f"(missing={len(expected - actual)}, extra={len(actual - expected)})"
         )
+    if space.coordinates not in (spaces.box_coordinates, spaces.relation_coordinates):
+        for i in range(len(state)):
+            if _support(space, state[i : i + 1]) != expected:
+                raise ValueError("Space support must be identical at every time")
+
     invalid = sum(
-        not alphabets.accepts(program.alphabet, value) for value in mapping.values()
+        not alphabets.accepts(program.alphabet, value)
+        for value in state.as_mapping().values()
     )
     if invalid:
         raise ValueError(f"State values outside Alphabet at {invalid} coordinate(s)")
@@ -134,27 +142,32 @@ def _step_python(program: SimpleProgram, state: State) -> State:
     dense = program.space.coordinates is spaces.box_coordinates and state.is_dense
     cells: list[object] = []
     for spatial in coordinates:
-        addresses = neighborhoods.resolve(program.neighborhood, spatial, state)
+        source = (state.time, *spatial)
+        addresses = neighborhoods.resolve(program.neighborhood, source, state)
         observed = tuple(
             spaces.read(program.space, state, address) for address in addresses
         )
         value = program.rule(observed)
         if not alphabets.accepts(program.alphabet, value):
             raise ValueError(f"Rule output at {spatial!r} is outside Alphabet")
-        cells.append(_unwrap(value) if dense else value)
+        cells.append(_unwrap(value))
 
-    values: np.ndarray | Mapping[Coordinate, object]
     if dense:
-        array = state.as_array()
-        values = _cell_array(cells, array.shape, dtype=array.dtype)
-    else:
-        values = dict(zip(coordinates, cells))
-    return State(
-        time=state.time + 1,
-        shape=state.shape,
-        values=values,
-        relations=state.relations,
+        window = state.as_array()
+        frame = _cell_array(cells, window.shape[1:], dtype=window.dtype)
+        return State(
+            state.start_time + 1, _shift_window(window, frame), relations=state.relations
+        )
+
+    values = {
+        (t, *point): state[(t, *point)]
+        for t in state.times[1:]
+        for point in coordinates
+    }
+    values.update(
+        ((state.time + 1, *point), value) for point, value in zip(coordinates, cells)
     )
+    return State(state.start_time + 1, values, state.support or coordinates, state.relations)
 
 
 _Step = Callable[[SimpleProgram, State], State]
@@ -173,7 +186,7 @@ def _select_step(program: SimpleProgram, state: State, backend: Backend) -> _Ste
 
 
 def step(program: SimpleProgram, state: State, *, backend: Backend = "auto") -> State:
-    """Construct one complete new State without altering the source State."""
+    """Slide the program's history window forward by one time slice."""
 
     advance = _select_step(program, state, backend)
     return advance(program, state)
@@ -188,7 +201,7 @@ def _states(program: SimpleProgram, state: State, advance: _Step) -> Iterator[St
 def evolve(
     program: SimpleProgram, initial: State, *, backend: Backend = "auto"
 ) -> Iterator[State]:
-    """Validate immediately, then yield the initial State and lazy successors."""
+    """Validate immediately, then yield the initial window and lazy successors."""
 
     advance = _select_step(program, initial, backend)
     return _states(program, initial, advance)
@@ -197,15 +210,34 @@ def evolve(
 def rollout(
     program: SimpleProgram, initial: State, limit: int, *, backend: Backend = "auto"
 ) -> Episode:
-    """Return the initial State followed by exactly ``limit`` complete successors."""
+    """Record the initial history followed by exactly limit new time slices."""
 
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+    if not _is_int(limit) or limit < 0:
         raise ValueError("rollout limit must be a nonnegative integer")
     advance = _select_step(program, initial, backend)
+    if limit == 0:
+        return Episode(program, initial)
     if advance is step_numpy:
         return rollout_numpy(program, initial, limit)
-    states = tuple(islice(_states(program, initial, advance), limit + 1))
-    return Episode(program=program, states=states)
+
+    state = initial
+    if program.space.coordinates is spaces.box_coordinates and initial.is_dense:
+        frames = _frames(initial.as_array())
+        for _ in range(limit):
+            state = advance(program, state)
+            # Retain only the new frame, not its entire history window.
+            frames.append(state.as_array()[-1, ...].copy())
+        data = State(initial.start_time, _stack_arrays(frames), relations=initial.relations)
+    else:
+        values = dict(initial.as_mapping())
+        for _ in range(limit):
+            state = advance(program, state)
+            assert state.support is not None
+            for point in state.support:
+                key = (state.time, *point)
+                values[key] = state[key]
+        data = State(initial.start_time, values, state.support, initial.relations)
+    return Episode(program, data)
 
 
 __all__ = ["Episode", "evolve", "rollout", "step", "validate_state"]

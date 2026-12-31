@@ -1,4 +1,4 @@
-"""Ordinary values and functions for resolving Neighborhood addresses."""
+"""Ordinary values and functions for resolving spacetime Neighborhoods."""
 
 from __future__ import annotations
 
@@ -6,13 +6,28 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import product
 from math import ceil
+from typing import ClassVar
 
 from ..utils import selector
-from .states import Coordinate, State
+from .spaces import relation_coordinates
+from .states import Coordinate, State, _is_int
+
+
+def history_depth(neighborhood: object) -> int:
+    """Return the number of consecutive slices required for one step."""
+
+    if isinstance(neighborhood, tuple):
+        return 1 - min((offset[0] for offset in neighborhood), default=0)
+    if not callable(neighborhood):
+        raise TypeError("Neighborhood must be an offset tuple or callable")
+    history = getattr(neighborhood, "history", 1)
+    if not _is_int(history) or history < 1:
+        raise ValueError("Neighborhood history must be a positive integer")
+    return history
 
 
 def current(source: Coordinate, state: State) -> tuple[Coordinate, ...]:
-    """Return the spatial source as a one-address Neighborhood."""
+    """Return the spacetime source as a one-address Neighborhood."""
 
     del state
     return (source,)
@@ -23,41 +38,30 @@ class _Relation:
     """A named selector that can travel with a pickled SimpleProgram."""
 
     name: str
+    history: ClassVar[int] = 1
 
     @property
     def __name__(self) -> str:
         return f"select_{self.name}"
 
     def __call__(self, source: Coordinate, state: State) -> tuple[Coordinate, ...]:
-        if len(source) != 1:
-            raise ValueError(
-                "relation Neighborhoods require spatial coordinates shaped as (address,)"
-            )
+        if len(source) != 2:
+            raise ValueError("relation Neighborhoods require a (t, v) source")
         relation_data = state.relations.get(self.name)
         if not isinstance(relation_data, Mapping):
             raise ValueError(f"State does not supply relation {self.name!r}")
 
-        vertices = {
-            coordinate[0] for coordinate in state.as_mapping() if len(coordinate) == 1
-        }
+        vertices = {v for (v,) in relation_coordinates(state)}
         if set(relation_data) != vertices:
             raise ValueError(
                 f"relation {self.name!r} must define every realized address exactly once"
             )
-
-        selected = selector.follow_relation(source, relation_data)
-        missing = sum(coordinate[0] not in vertices for coordinate in selected)
-        if missing:
-            raise ValueError(
-                f"relation {self.name!r} targets {missing} address(es) "
-                "outside State support"
-            )
-        return selected
+        if any(v not in vertices for row in relation_data.values() for v in row):
+            raise ValueError(f"relation {self.name!r} targets outside State support")
+        return selector.follow_relation(source, relation_data)
 
 
-def relation(
-    name: str,
-) -> Callable[[Coordinate, State], tuple[Coordinate, ...]]:
+def relation(name: str) -> _Relation:
     """Return a Neighborhood that follows one ordered State relation."""
 
     if not isinstance(name, str) or not name:
@@ -68,64 +72,94 @@ def relation(
 adjacent = relation("adjacent")
 
 
+def _validate_spatial_ndim(spatial_ndim: int) -> None:
+    if not _is_int(spatial_ndim) or spatial_ndim < 0:
+        raise ValueError("spatial_ndim must be a nonnegative integer")
+
+
+def _validate_dt(dt: object) -> None:
+    if not _is_int(dt) or dt > 0:
+        raise ValueError("Neighborhood dt must be a nonpositive integer")
+
+
+def lags(*dts: int, spatial_ndim: int = 0) -> tuple[Coordinate, ...]:
+    """Read the same spatial site at the supplied relative times, in order."""
+
+    _validate_spatial_ndim(spatial_ndim)
+    for dt in dts:
+        _validate_dt(dt)
+    zeros = (0,) * spatial_ndim
+    return tuple((dt, *zeros) for dt in dts)
+
+
+def _lattice(
+    spatial_ndim: int,
+    radius: float,
+    dt: int,
+    predicate: selector.Predicate,
+) -> tuple[Coordinate, ...]:
+    _validate_spatial_ndim(spatial_ndim)
+    _validate_dt(dt)
+    bound = ceil(radius)
+    candidates = product(range(-bound, bound + 1), repeat=spatial_ndim)
+    return tuple((dt, *point) for point in selector.select(candidates, predicate))
+
+
 def ball(
-    spatial_rank: int,
+    spatial_ndim: int,
     radius: float,
     *,
+    dt: int = 0,
     metric: Callable[[tuple[float, ...]], float] = selector.taxicab,
 ) -> tuple[Coordinate, ...]:
-    """Return a lattice ball of spatial offsets."""
+    """Return a spatial lattice ball at relative time dt."""
 
-    if spatial_rank < 0:
-        raise ValueError("spatial rank must be nonnegative")
-    bound = ceil(radius)
-    candidates = product(range(-bound, bound + 1), repeat=spatial_rank)
-    selected = selector.select(
-        candidates,
-        selector.within_radius(radius, metric=metric),
-    )
-    return tuple(selected)
+    return _lattice(spatial_ndim, radius, dt, selector.within_radius(radius, metric=metric))
 
 
 def shell(
-    spatial_rank: int,
+    spatial_ndim: int,
     radius: float,
     *,
+    dt: int = 0,
     metric: Callable[[tuple[float, ...]], float] = selector.taxicab,
 ) -> tuple[Coordinate, ...]:
-    """Return a lattice shell of spatial offsets."""
+    """Return a spatial lattice shell at relative time dt."""
 
-    if spatial_rank < 0:
-        raise ValueError("spatial rank must be nonnegative")
-    bound = ceil(radius)
-    candidates = product(range(-bound, bound + 1), repeat=spatial_rank)
-    selected = selector.select(
-        candidates,
-        selector.on_shell(radius, metric=metric),
-    )
-    return tuple(selected)
+    return _lattice(spatial_ndim, radius, dt, selector.on_shell(radius, metric=metric))
 
 
 def resolve(
     neighborhood: object,
-    spatial_source: Coordinate,
+    source: Coordinate,
     state: State,
 ) -> tuple[Coordinate, ...]:
-    """Resolve one definite Neighborhood into ordered read addresses."""
+    """Resolve one definite Neighborhood into ordered spacetime addresses."""
 
-    if callable(neighborhood):
-        spatial = tuple(neighborhood(spatial_source, state))
-    elif isinstance(neighborhood, tuple):
-        spatial = selector.translate(spatial_source, neighborhood)
-    else:
+    if isinstance(neighborhood, tuple):
+        return selector.translate(source, neighborhood)
+    if not callable(neighborhood):
         raise TypeError("Neighborhood must be an offset tuple or callable")
 
-    if any(
-        not isinstance(address, tuple) or len(address) != len(spatial_source)
-        for address in spatial
-    ):
-        raise ValueError("Neighborhood returned a spatial address with the wrong rank")
-    return spatial
+    addresses = tuple(neighborhood(source, state))
+    for address in addresses:
+        if not isinstance(address, tuple) or len(address) != len(source):
+            raise ValueError("Neighborhood returned an address with the wrong rank")
+        t = address[0]
+        if not _is_int(t):
+            raise ValueError("Neighborhood address time must be an integer")
+        if not state.start_time <= t <= source[0]:
+            raise ValueError("Neighborhood address is outside the available history")
+    return addresses
 
 
-__all__ = ["adjacent", "ball", "current", "relation", "resolve", "shell"]
+__all__ = [
+    "adjacent",
+    "ball",
+    "current",
+    "history_depth",
+    "lags",
+    "relation",
+    "resolve",
+    "shell",
+]

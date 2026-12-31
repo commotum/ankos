@@ -26,8 +26,8 @@ def alphabets_source() -> Iterator[tuple[int, ...]]:
 def neighborhoods_source(space: Space) -> Iterator[tuple[tuple[int, ...], ...]]:
     if space.axes != ("t", "x"):
         return
-    yield ((0,),)
-    yield ((-1,), (0,))
+    yield ((0, 0),)
+    yield ((0, -1), (0, 0))
 
 
 def rules_source(
@@ -55,9 +55,9 @@ def programs_source() -> Iterator[SimpleProgram]:
 
 
 def seeds_source() -> Iterator[State]:
-    yield seeds.dense((0, 1, 0))
-    yield seeds.dense((0, 0, 1, 0, 0))
-    yield seeds.dense((0, 2, 0))
+    yield seeds.dense([[0, 1, 0]])
+    yield seeds.dense([[0, 0, 1, 0, 0]])
+    yield seeds.dense([[0, 2, 0]])
 
 
 def test_plain_sources_yield_fully_selected_values() -> None:
@@ -66,7 +66,7 @@ def test_plain_sources_yield_fully_selected_values() -> None:
 
     assert len({program.space.boundary for program in programs}) == 2
     assert len({program.rule.__name__ for program in programs}) == 2
-    assert {seed.shape for seed in seeds} == {(3,), (5,)}
+    assert {seed.shape for seed in seeds} == {(1, 3), (1, 5)}
     assert all(callable(program.rule) for program in programs)
     assert all(program.neighborhood for program in programs)
 
@@ -79,7 +79,7 @@ def test_initial_state_compatibility_is_decided_at_rollout() -> None:
     )
 
     compatible = rollout(binary_program, seeds[0], 1)
-    assert len(compatible.states) == 2
+    assert len(compatible) == 2
 
     try:
         rollout(binary_program, seeds[2], 0)
@@ -91,7 +91,7 @@ def test_initial_state_compatibility_is_decided_at_rollout() -> None:
     ternary_program = next(
         program for program in programs if program.alphabet == (0, 1, 2)
     )
-    assert rollout(ternary_program, seeds[2], 0).states[0] is seeds[2]
+    assert rollout(ternary_program, seeds[2], 0).data is seeds[2]
 
 
 def test_explicit_loops_are_enough_to_produce_episodes() -> None:
@@ -106,4 +106,4 @@ def test_explicit_loops_are_enough_to_produce_episodes() -> None:
 
     assert len(episodes) == 40
     assert rejected == 8
-    assert {episode.states[0].shape for episode in episodes} == {(3,), (5,)}
+    assert {episode[:1].shape for episode in episodes} == {(1, 3), (1, 5)}
