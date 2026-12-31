@@ -11,15 +11,16 @@ import numpy as np
 import pytest
 
 from ca import (
-    Clamp,
+    Constant,
+    Edge,
     Episode,
-    Fixed,
-    Periodic,
-    Reflective,
+    Reflect,
     Rule,
     SimpleProgram,
     Space,
     State,
+    Symmetric,
+    Wrap,
     evolve,
     neighborhoods,
     rollout,
@@ -58,7 +59,7 @@ def _left_value(observed: tuple[object, ...]) -> object:
 
 
 def test_cartesian_rollout_constructs_complete_immutable_slices() -> None:
-    program = _binary_line(boundary=spaces.fixed(0), rule=_any_observed)
+    program = _binary_line(boundary=spaces.constant(0), rule=_any_observed)
     initial = seeds.dense([[1, 0, 0]], relations={"labels": ["a", "b", "c"]})
     episode = rollout(program, initial, 2)
 
@@ -94,47 +95,51 @@ def test_cartesian_rollout_constructs_complete_immutable_slices() -> None:
     assert initial[0, 0] == 1
 
 
-def test_periodic_and_fixed_boundaries_differ_at_edge() -> None:
+def test_wrap_and_constant_boundaries_differ_at_edge() -> None:
     initial = seeds.dense([[0, 0, 1]])
-    fixed = _binary_line(
-        boundary=Fixed(0),
+    constant = _binary_line(
+        boundary=Constant(0),
         neighborhood=((0, -1),),
         rule=_left_value,
     )
-    periodic = _binary_line(
-        boundary=Periodic(),
+    wrap = _binary_line(
+        boundary=Wrap(),
         neighborhood=((0, -1),),
         rule=_left_value,
     )
 
-    assert step(fixed, initial)[1, 0] == 0
-    assert step(periodic, initial)[1, 0] == 1
-    assert spaces.read(periodic.space, initial, (0, -4)) == 1
-    assert spaces.read(periodic.space, initial, (0, 3)) == 0
+    assert step(constant, initial)[1, 0] == 0
+    assert step(wrap, initial)[1, 0] == 1
+    assert spaces.read(wrap.space, initial, (0, -4)) == 1
+    assert spaces.read(wrap.space, initial, (0, 3)) == 0
 
 
 @pytest.mark.parametrize("values", [[0, 1, 2, 3], ["a", "b", "c", "d"]])
-def test_reflection_and_clamping_at_both_ends(values: list[object]) -> None:
+@pytest.mark.parametrize(
+    "boundary, left",
+    [
+        (Reflect(), (1, 2, 3, 2, 1, 0, 1, 2, 3)),
+        (Symmetric(), (0, 1, 2, 3, 3, 2, 1, 0, 0)),
+        (Edge(), (0,) * 9),
+    ],
+)
+def test_reflection_and_edge_repetition_at_both_ends(values, boundary, left):
     row = seeds.dense([values])
-    mirror = spaces.cartesian(("t", "x"), boundary=Reflective())
-    clamped = spaces.cartesian(("t", "x"), boundary=Clamp())
+    space = spaces.cartesian(("t", "x"), boundary=boundary)
 
     # Walk outward past a full reflection period on each side.
-    left = (1, 2, 3, 2, 1, 0, 1)
-    right = (2, 1, 0, 1, 2, 3, 2)
-    for distance, (i, j) in enumerate(zip(left, right), 1):
-        assert spaces.read(mirror, row, (0, -distance)) == values[i]
-        assert spaces.read(mirror, row, (0, 3 + distance)) == values[j]
-        assert spaces.read(clamped, row, (0, -distance)) == values[0]
-        assert spaces.read(clamped, row, (0, 3 + distance)) == values[3]
+    for distance, i in enumerate(left, 1):
+        assert spaces.read(space, row, (0, -distance)) == values[i]
+        assert spaces.read(space, row, (0, 3 + distance)) == values[3 - i]
 
 
 @pytest.mark.parametrize(
     "boundary, expected",
     [
-        (Reflective(), (3, 1, 4, 4)),
-        (Clamp(), (0, 0, 0, 8)),
-        (Periodic(), (6, 2, 8, 0)),
+        (Reflect(), (3, 1, 4, 4)),
+        (Symmetric(), (0, 0, 0, 8)),
+        (Edge(), (0, 0, 0, 8)),
+        (Wrap(), (6, 2, 8, 0)),
     ],
 )
 def test_square_edges_and_corners(
@@ -152,9 +157,10 @@ def test_square_edges_and_corners(
 @pytest.mark.parametrize(
     "boundary, expected",
     [
-        (Reflective(), (9, 12, 13, 13)),
-        (Clamp(), (0, 0, 0, 26)),
-        (Periodic(), (18, 24, 26, 0)),
+        (Reflect(), (9, 12, 13, 13)),
+        (Symmetric(), (0, 0, 0, 26)),
+        (Edge(), (0, 0, 0, 26)),
+        (Wrap(), (18, 24, 26, 0)),
     ],
 )
 def test_cube_faces_edges_and_corners(
@@ -170,7 +176,7 @@ def test_cube_faces_edges_and_corners(
 
 def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
     state = State(7, {(7, 0): 1, (7, 2): 0})
-    space = Space(("t", "x"), Fixed(0), lambda state: ((0,), (1,), (2,)))
+    space = Space(("t", "x"), Constant(0), lambda state: ((0,), (1,), (2,)))
 
     assert spaces.read(space, state, (7, 0)) == 1
     assert spaces.read(space, state, (7, -1)) == 0
@@ -188,16 +194,18 @@ def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
         assert current is state
         return (0,)
 
-    for boundary in (spaces.periodic, spaces.reflective, spaces.clamp):
+    for boundary in (spaces.wrap, spaces.edge, spaces.reflect, spaces.symmetric):
         custom = Space(space.axes, boundary(normalize), space.coordinates)
         assert spaces.read(custom, state, (7, 3)) == 1
+        with pytest.raises(KeyError, match="history"):
+            spaces.read(custom, state, (8, -1))
         invalid = Space(space.axes, boundary(lambda a, s: a), space.coordinates)
         with pytest.raises(ValueError, match="normalization"):
             spaces.read(invalid, state, (7, 3))
 
 
 @pytest.mark.parametrize(
-    "boundary", [None, Fixed(0), Periodic(), Reflective(), Clamp()]
+    "boundary", [None, Constant(0), Wrap(), Edge(), Reflect(), Symmetric()]
 )
 def test_time_is_validated_before_spatial_boundaries(boundary):
     state = seeds.dense([[1, 0], [0, 1]], start_time=-1)
@@ -251,8 +259,13 @@ def test_relational_rollout_preserves_ordered_adjacency_and_can_resume() -> None
         episode.as_array()
 
 
-def test_scalar_cartesian_states_have_one_empty_spatial_coordinate() -> None:
-    space = Space(axes=("t",), boundary=None, coordinates=spaces.box_coordinates)
+@pytest.mark.parametrize(
+    "boundary", [None, Constant(0), Wrap(), Edge(), Reflect(), Symmetric()]
+)
+def test_scalar_cartesian_states_have_one_empty_spatial_coordinate(
+    boundary: Boundary,
+) -> None:
+    space = Space(axes=("t",), boundary=boundary, coordinates=spaces.box_coordinates)
     program = SimpleProgram(
         space, (0, 1), ((0,),), lambda observed: int(not observed[0])
     )
@@ -261,8 +274,9 @@ def test_scalar_cartesian_states_have_one_empty_spatial_coordinate() -> None:
     assert seeds.dense([1]) == initial
     assert spaces.box_coordinates(initial) == ((),)
     assert spaces.box_wrap((), initial) == ()
+    assert spaces.box_edge((), initial) == ()
     assert spaces.box_reflect((), initial) == ()
-    assert spaces.box_clamp((), initial) == ()
+    assert spaces.box_symmetric((), initial) == ()
     assert (0,) in initial
     assert initial[0,] == 1
     assert initial.as_mapping() == {(0,): 1}
@@ -278,7 +292,7 @@ def test_scalar_cartesian_states_have_one_empty_spatial_coordinate() -> None:
 
 def test_multidimensional_step_keeps_box_order_and_spatial_axes() -> None:
     program = SimpleProgram(
-        space=spaces.cartesian(("t", "y", "x"), boundary=Periodic()),
+        space=spaces.cartesian(("t", "y", "x"), boundary=Wrap()),
         alphabet=lambda value: type(value) is int,
         neighborhood=((0, -1, 1),),
         rule=_left_value,
@@ -379,13 +393,13 @@ def test_dense_successors_never_truncate_wider_rule_outputs() -> None:
 
 
 def test_rule_output_outside_alphabet_is_rejected() -> None:
-    program = _binary_line(boundary=Fixed(0), rule=lambda observed: 2)
+    program = _binary_line(boundary=Constant(0), rule=lambda observed: 2)
     with pytest.raises(ValueError, match="Rule output.*outside Alphabet"):
         step(program, seeds.dense([[0, 1, 0]]))
 
 
 def test_zero_limit_preserves_the_initial_state_and_still_validates_it() -> None:
-    program = _binary_line(boundary=Fixed(0), rule=_any_observed)
+    program = _binary_line(boundary=Constant(0), rule=_any_observed)
     initial = seeds.dense([[1, 0, 1]])
     episode = rollout(program, initial, 0)
 
@@ -427,7 +441,7 @@ def test_evolve_validates_immediately_and_only_steps_on_demand() -> None:
 
 
 def test_episode_requires_a_program_and_a_state() -> None:
-    program = _binary_line(boundary=Fixed(0), rule=_any_observed)
+    program = _binary_line(boundary=Constant(0), rule=_any_observed)
     initial = seeds.dense([[1]])
     with pytest.raises(TypeError, match="SimpleProgram"):
         Episode(None, initial)  # type: ignore[arg-type]
@@ -532,8 +546,8 @@ def test_scalar_outputs_are_frozen_before_validation_and_the_next_call(backend):
 
 
 @pytest.mark.parametrize("backend", ["python", "numpy"])
-def test_fixed_and_scalar_rule_numpy_integers_have_python_arithmetic(backend):
-    boundary = Fixed(np.int8(127))
+def test_constant_and_scalar_rule_numpy_integers_have_python_arithmetic(backend):
+    boundary = Constant(np.int8(127))
     program = SimpleProgram(
         spaces.cartesian(("t", "x"), boundary=boundary),
         lambda value: type(value) is int,

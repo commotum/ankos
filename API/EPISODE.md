@@ -81,12 +81,14 @@ The NumPy backend requires all four conditions.
 - The State is dense.
 - The Neighborhood is a tuple of spacetime offsets with integer
   components of type `int`, excluding booleans.
-- The boundary is `Fixed(value)`, `Periodic(spaces.box_wrap)`,
-  `Reflective(spaces.box_reflect)`, `Clamp(spaces.box_clamp)` or `None`.
+- The boundary is `Constant(value)`, `Wrap()`, `Edge()`, `Reflect()`,
+  `Symmetric()` or `None`.
 
-`Periodic()`, `Reflective()` and `Clamp()` use the [box normalizers](SPACES.md)
-above. Custom normalizers require Python. Both backends raise `KeyError`
-on an exterior read with `None`.
+For `Wrap`, `Edge`, `Reflect` and `Symmetric`, NumPy requires the corresponding
+[default normalizer](SPACES.md#boundary-laws). Custom normalizers require
+Python. Both backends raise `KeyError` on an exterior read with `None`.
+The size of the grid determines the storage needed per offset, even for
+displacements many times the width of the grid.
 
 NumPy gathers each lag from `window[-1 + dt]` and preserves offset order
 and duplicates. A [vectorized Rule](RULES.md) receives a detached array of

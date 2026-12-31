@@ -15,11 +15,11 @@ four selected values.
 A plain callable or a named `Rule` can supply the transition.
 
 ```python
-from ca import Periodic, SimpleProgram, rollout, seeds, spaces
+from ca import SimpleProgram, Wrap, rollout, seeds, spaces
 from ca.catalog.automata import elementary_ca
 
 program = SimpleProgram(
-    space=spaces.cartesian(("t", "x"), boundary=Periodic()),
+    space=spaces.cartesian(("t", "x"), boundary=Wrap()),
     alphabet=(0, 1),
     neighborhood=((0, -1), (0, 0), (0, 1)),
     rule=elementary_ca.rule(30),
@@ -41,7 +41,7 @@ law selects a different Space and therefore a different program.
 
 Construction requires a Space, a tuple or callable Neighborhood and a
 callable Rule. Each offset must be a tuple of rank `space.ndim`, beginning
-with a nonpositive integer `dt`. A `Fixed` boundary freezes its value before
+with a nonpositive integer `dt`. A `Constant` boundary freezes its value before
 the program checks it against the Alphabet.
 
 `program.history` gives the exact number of slices needed for one step.

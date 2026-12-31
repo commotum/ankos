@@ -10,7 +10,7 @@ import numpy as np
 
 from .core import alphabets, spaces
 from .core.rules import Rule
-from .core.spaces import Boundary, Clamp, Fixed, Periodic, Reflective
+from .core.spaces import Boundary, Constant, Edge, Reflect, Symmetric, Wrap
 from .core.states import (
     State,
     _cell_array,
@@ -51,19 +51,18 @@ def numpy_ineligibility_reason(program: SimpleProgram, state: State) -> str | No
     if any(not _is_int(delta) for offset in program.neighborhood for delta in offset):
         return "Neighborhood offsets must contain integers"
     boundary = program.space.boundary
-    if isinstance(boundary, Periodic) and boundary.normalize is not spaces.box_wrap:
-        return "Periodic boundaries must use box_wrap"
-    if (
-        isinstance(boundary, Reflective)
-        and boundary.normalize is not spaces.box_reflect
+    for kind, normalizer in (
+        (Wrap, spaces.box_wrap),
+        (Edge, spaces.box_edge),
+        (Reflect, spaces.box_reflect),
+        (Symmetric, spaces.box_symmetric),
     ):
-        return "Reflective boundaries must use box_reflect"
-    if isinstance(boundary, Clamp) and boundary.normalize is not spaces.box_clamp:
-        return "Clamp boundaries must use box_clamp"
+        if isinstance(boundary, kind) and boundary.normalize is not normalizer:
+            return f"{kind.__name__} boundaries must use {normalizer.__name__}"
     return None
 
 
-def _fixed_dtype(grid: np.ndarray, value: object) -> np.dtype:
+def _constant_dtype(grid: np.ndarray, value: object) -> np.dtype:
     """Keep the scalar categories of both interior and exterior reads."""
 
     if grid.dtype.kind not in "biufc" or type(value) not in (bool, int, float, complex):
@@ -75,7 +74,9 @@ def _fixed_dtype(grid: np.ndarray, value: object) -> np.dtype:
     return _stack_dtype((grid, np.asarray(value)))
 
 
-def _fixed_neighbors(grid: np.ndarray, offsets: Offsets, value: object) -> np.ndarray:
+def _constant_neighbors(
+    grid: np.ndarray, offsets: Offsets, value: object
+) -> np.ndarray:
     # A displacement of a whole axis already puts every read outside the box.
     offsets = tuple(
         tuple(max(-size, min(size, d)) for d, size in zip(offset, grid.shape))
@@ -84,7 +85,7 @@ def _fixed_neighbors(grid: np.ndarray, offsets: Offsets, value: object) -> np.nd
     before = tuple(max(0, -min(axis)) for axis in zip(*offsets))
     after = tuple(max(0, max(axis)) for axis in zip(*offsets))
     shape = tuple(n + b + a for n, b, a in zip(grid.shape, before, after))
-    padded = np.empty(shape, dtype=_fixed_dtype(grid, value))
+    padded = np.empty(shape, dtype=_constant_dtype(grid, value))
     # fill treats a tuple as one object, including at the padded corners.
     padded.fill(value)
 
@@ -99,6 +100,12 @@ def _fixed_neighbors(grid: np.ndarray, offsets: Offsets, value: object) -> np.nd
     return np.stack([padded[window(offset)] for offset in offsets])
 
 
+def _edge_indices(size: int, delta: int) -> np.ndarray:
+    # A shift by the full span already sends every read to the same edge.
+    delta = max(1 - size, min(size - 1, delta))
+    return np.clip(np.arange(size, dtype=np.intp) + delta, 0, size - 1)
+
+
 def _reflect_indices(size: int, delta: int) -> np.ndarray:
     if size == 1:
         return np.zeros(1, dtype=np.intp)
@@ -109,10 +116,11 @@ def _reflect_indices(size: int, delta: int) -> np.ndarray:
     return np.where(pos < size, pos, period - pos)
 
 
-def _clamp_indices(size: int, delta: int) -> np.ndarray:
-    # A shift by the full span already sends every read to the same edge.
-    delta = max(1 - size, min(size - 1, delta))
-    return np.clip(np.arange(size, dtype=np.intp) + delta, 0, size - 1)
+def _symmetric_indices(size: int, delta: int) -> np.ndarray:
+    period = 2 * size
+    delta %= period
+    pos = (np.arange(size, dtype=np.intp) + delta) % period
+    return np.where(pos < size, pos, period - 1 - pos)
 
 
 def _indexed_neighbors(
@@ -146,12 +154,14 @@ def _spatial_neighbors(
         return np.stack([grid] * len(offsets))
     if boundary is None:
         raise KeyError("Neighborhood reads outside realized support")
-    if isinstance(boundary, Fixed):
-        return _fixed_neighbors(grid, offsets, boundary.value)
-    if isinstance(boundary, Reflective):
+    if isinstance(boundary, Constant):
+        return _constant_neighbors(grid, offsets, boundary.value)
+    if isinstance(boundary, Edge):
+        return _indexed_neighbors(grid, offsets, _edge_indices)
+    if isinstance(boundary, Reflect):
         return _indexed_neighbors(grid, offsets, _reflect_indices)
-    if isinstance(boundary, Clamp):
-        return _indexed_neighbors(grid, offsets, _clamp_indices)
+    if isinstance(boundary, Symmetric):
+        return _indexed_neighbors(grid, offsets, _symmetric_indices)
 
     axes = tuple(range(grid.ndim))
     return np.stack(
@@ -171,6 +181,10 @@ def gather_neighbors(
 
     if not offsets:
         return np.empty((0, *window.shape[1:]), dtype=window.dtype)
+    # A future lag like +1 would otherwise index window[0].
+    for dt, *_ in offsets:
+        if not -len(window) < dt <= 0:
+            raise KeyError(f"time offset {dt} is outside State history")
     spatial = tuple(offset[1:] for offset in offsets)
     if not any(map(any, spatial)):
         indices = [-1 + offset[0] for offset in offsets]
@@ -182,7 +196,7 @@ def gather_neighbors(
     groups: dict[int, list[int]] = {}
     for i, offset in enumerate(offsets):
         groups.setdefault(offset[0], []).append(i)
-    # Fixed padding can promote just one group. Choose the dtype across
+    # Constant padding can promote just one group. Choose the dtype across
     # all groups before scattering the reads back into their original order.
     reads = [
         _spatial_neighbors(

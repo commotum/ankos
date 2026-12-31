@@ -52,17 +52,22 @@ assert next(stream) == episode[1:2]
 Space axes begin with `"t"`. `space.spatial_ndim == space.ndim - 1`.
 `space.coordinates(state)` enumerates spatial tuples for one slice.
 `spaces.cartesian` uses a zero-based box. `spaces.relational` uses ordered
-vertices. Both accept `Boundary = Fixed | Periodic | Reflective | Clamp | None`.
-The default `None` raises `KeyError` on exterior reads. Cartesian reads
-require Python integers, excluding booleans, on every axis. Custom Spaces
-must enumerate unique, rank-matching addresses on every window and slice.
+vertices. Cartesian reads require Python integers, excluding booleans, on
+every axis. Custom Spaces must enumerate unique, rank-matching addresses on
+every window and slice.
+
+Both constructors accept `Boundary = Constant | Wrap | Edge | Reflect | Symmetric | None`.
+The default `None` raises `KeyError` on exterior reads. The five built-in
+[Cartesian boundaries](API/SPACES.md#boundary-laws) follow the corresponding
+`numpy.pad` modes. `Reflect()` excludes the edge cell from the reflection.
+`Symmetric()` includes it.
 
 At source `(state.time, *spatial)`, `neighborhoods.resolve` adds the offsets
 in order or calls `neighborhood(source, state)`. Each `dt` is an integer
 at most zero. `dt=0` reads the newest slice. `dt=-1` reads its predecessor.
 `spaces.read(space, state, coordinate)` checks time before applying any
 spatial boundary. The Rule receives the resulting values in read order.
-Fixed values and Rule outputs undergo the same scalar conversion and
+`Constant.value` and Rule outputs undergo the same scalar conversion and
 recursive freezing as [State cells](API/STATES.md) before Alphabet checks.
 
 `program.history` is the required window length `H`. For fixed offsets it is

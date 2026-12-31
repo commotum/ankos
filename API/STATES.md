@@ -91,7 +91,7 @@ assert np.shares_memory(view, state[-1:].values)
 assert not view.flags.writeable
 ```
 
-Object cells, mapped values, relations, [fixed boundaries](SPACES.md)
+Object cells, mapped values, relations, [`Constant.value`](SPACES.md#boundary-laws)
 and [Rule outputs](RULES.md) use the same recursive conversions.
 
 | Input | Stored value |

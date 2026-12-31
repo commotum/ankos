@@ -58,10 +58,10 @@ least one complete history window, matching support, rank and valid cells.
 Here a cell becomes `1` if any of the left, center and right cells is `1`.
 
 ```python
-from ca import Fixed, SimpleProgram, neighborhoods, seeds, spaces, step
+from ca import Constant, SimpleProgram, neighborhoods, seeds, spaces, step
 
 program = SimpleProgram(
-    space=spaces.cartesian(("t", "x"), boundary=Fixed(0)),
+    space=spaces.cartesian(("t", "x"), boundary=Constant(0)),
     alphabet=(0, 1),
     neighborhood=neighborhoods.ball(1, 1),
     rule=lambda observed: int(any(observed)),
@@ -83,13 +83,17 @@ dense Cartesian execution,
 len(offset) == len(space.axes) == space.ndim == state.values.ndim
 ```
 
-Boundaries apply only to space. `Fixed(value)` supplies a constant,
-`Periodic()` wraps, `Reflective()` mirrors across the edge and `Clamp()`
-repeats the edge cell. The default boundary for `spaces.cartesian` and
-`spaces.relational` is `None`, which raises `KeyError` on exterior reads.
-Cartesian addresses require Python `int` components, excluding booleans.
-Fixed values and Rule outputs use the same [cell conversions](API/STATES.md)
-as seeds before the program checks Alphabet membership.
+[Boundaries](API/SPACES.md#boundary-laws) apply only to space. The Cartesian
+defaults follow `numpy.pad`. `Constant(value)` supplies one exterior value,
+`Wrap()` wraps to the opposite side and `Edge()` repeats the nearest cell.
+`Reflect()` mirrors the row without repeating the edge cell. `Symmetric()`
+repeats that cell in the reflection.
+
+The default boundary for `spaces.cartesian` and `spaces.relational` is `None`,
+which raises `KeyError` on exterior reads. Cartesian addresses require Python
+`int` components, excluding booleans. `Constant.value` and Rule outputs use the
+same [cell conversions](API/STATES.md) as seeds before the program checks
+Alphabet membership.
 
 ## Advance and resume a history
 

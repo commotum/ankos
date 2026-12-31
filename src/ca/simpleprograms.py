@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .core import alphabets, neighborhoods
-from .core.spaces import Fixed, Space
+from .core.spaces import Constant, Space
 
 
 @dataclass(frozen=True)
@@ -32,10 +32,10 @@ class SimpleProgram:
             raise TypeError("Rule must be callable")
 
         boundary = self.space.boundary
-        if isinstance(boundary, Fixed) and not alphabets.accepts(
+        if isinstance(boundary, Constant) and not alphabets.accepts(
             self.alphabet, boundary.value
         ):
-            raise ValueError("fixed boundary value is not admitted by Alphabet")
+            raise ValueError("constant boundary value is not admitted by Alphabet")
 
     @property
     def history(self) -> int:

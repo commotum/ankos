@@ -42,10 +42,10 @@ successors as well as the initial window. It visits points in enumeration
 order, preserves the input storage type and stores dense results in box order.
 
 ```python
-from ca import Fixed, Periodic, seeds, spaces
+from ca import Constant, Wrap, seeds, spaces
 
-line = spaces.cartesian(("t", "x"), boundary=Fixed(0))
-ring = spaces.cartesian(("t", "x"), boundary=Periodic())
+line = spaces.cartesian(("t", "x"), boundary=Constant(0))
+ring = spaces.cartesian(("t", "x"), boundary=Wrap())
 row = seeds.dense([[0, 0, 1]], start_time=4)
 assert line.coordinates(row) == ((0,), (1,), (2,))
 assert spaces.read(line, row, (4, -1)) == 0
@@ -58,47 +58,59 @@ assert vertices.coordinates(state) == (("b",), ("a",))
 
 ## Boundary laws
 
-Import `Boundary` from `ca.core` or `ca.core.spaces`. The alias is
-`Boundary = Fixed | Periodic | Reflective | Clamp | None`. Both `ca` and
-`ca.core` export all four boundary records.
+Import `Boundary` from `ca.core` or `ca.core.spaces`. Both `ca` and `ca.core`
+export the five frozen records in the union.
 
-| Boundary | Helper | Default exterior read |
-| --- | --- | --- |
-| `Fixed(value)` | `spaces.fixed(value)` | Return `value`, which must belong to the program's Alphabet. |
-| `Periodic(normalize=box_wrap)` | `spaces.periodic()` | Wrap each spatial component modulo its axis size. |
-| `Reflective(normalize=box_reflect)` | `spaces.reflective()` | Mirror across the edge cell without repeating it. |
-| `Clamp(normalize=box_clamp)` | `spaces.clamp()` | Repeat the nearest edge cell. |
-| `None` | Default for both Space constructors | Raise `KeyError`. |
+```text
+Boundary = Constant | Wrap | Edge | Reflect | Symmetric | None
+```
 
-`Fixed` snapshots and freezes its value using the [State cell rules](STATES.md).
-For example, `Fixed(np.int8(127)).value` is the Python integer `127`.
-NumPy gathers mixed categories into object arrays so that an exterior
-`0.5` leaves interior integers intact.
+The Cartesian defaults match the corresponding `numpy.pad` modes. Both
+Space constructors default to `None`, which raises `KeyError` on exterior reads.
 
-The box normalizers apply independently along each spatial axis, including
-at corners. They require integer components, excluding booleans. An axis
-of size one always maps to index `0`. For size `n > 1`, `spaces.box_reflect`
-uses whole-sample reflection with period `2 * n - 2`, matching NumPy's
-`mode="reflect"`. `spaces.box_clamp` limits indices to `0` through `n - 1`,
-matching `mode="edge"`.
+| Boundary | Helper | NumPy mode | Default exterior read |
+| --- | --- | --- | --- |
+| `Constant(value)` | `spaces.constant(value)` | `constant` with `constant_values=value` | Return the same value at every exterior address. |
+| `Wrap(normalize=box_wrap)` | `spaces.wrap()` | `wrap` | Reduce each index modulo the axis size. |
+| `Edge(normalize=box_edge)` | `spaces.edge()` | `edge` | Repeat the nearest edge cell. |
+| `Reflect(normalize=box_reflect)` | `spaces.reflect()` | `reflect` | Mirror through the center of the edge cell, excluding it. |
+| `Symmetric(normalize=box_symmetric)` | `spaces.symmetric()` | `symmetric` | Mirror across the outer boundary of the edge cell, including it. |
+
+Read two exterior cells on either side of a five-cell row.
 
 ```python
-from ca import Clamp, Reflective, seeds, spaces
+from ca import Constant, Edge, Reflect, Symmetric, Wrap, seeds, spaces
 
-row = seeds.dense([["a", "b", "c", "d"]])
+row = seeds.dense([list("ABCDE")])
 
 def exterior(boundary):
     space = spaces.cartesian(("t", "x"), boundary=boundary)
-    return [spaces.read(space, row, (0, x)) for x in (-1, -2, -3, 4, 5, 6)]
+    return [spaces.read(space, row, (0, x)) for x in (-2, -1, 5, 6)]
 
-assert exterior(Reflective()) == ["b", "c", "d", "c", "b", "a"]
-assert exterior(Clamp()) == ["a", "a", "a", "d", "d", "d"]
+assert exterior(Constant(0)) == [0, 0, 0, 0]
+assert exterior(Wrap()) == ["D", "E", "A", "B"]
+assert exterior(Edge()) == ["A", "A", "E", "E"]
+assert exterior(Reflect()) == ["C", "B", "D", "C"]
+assert exterior(Symmetric()) == ["B", "A", "E", "D"]
 ```
 
-`Periodic`, `Reflective` and `Clamp` and their helpers also accept a custom
-callable `normalize(spatial, state)`. It must return a realized spatial
-tuple. The read keeps its original time. Custom normalization uses the
-[Python backend](EPISODE.md).
+`Constant` freezes its value using the [State cell rules](STATES.md).
+For example, `Constant(np.int8(127)).value` is the Python integer `127`.
+[SimpleProgram](SIMPLEPROGRAM.md) checks the frozen value against its
+Alphabet. NumPy gathers mixed categories into object arrays so that an
+exterior `0.5` leaves interior integers intact.
+
+`spaces.box_wrap`, `spaces.box_edge`, `spaces.box_reflect` and
+`spaces.box_symmetric` apply independently to each spatial axis, including
+at corners. They map a single-cell axis to index `0` and an empty spatial
+tuple to `()`. For an axis of size `n > 1`, both reflections use NumPy's
+default even reflection. The period is `2 * n - 2` for `Reflect` and
+`2 * n` for `Symmetric`.
+
+`Wrap`, `Edge`, `Reflect`, `Symmetric` and their helpers accept a custom
+callable `normalize(spatial, state)`. It must return a realized spatial tuple.
+The read keeps its original time. Custom normalization uses the
+[Python backend](EPISODE.md#backends).
 
 ## Reads
 
@@ -111,7 +123,7 @@ normalization raises `ValueError`.
 After the time check, Cartesian reads require Python `int` spatial
 components on both dense and mapped States. Floats, booleans and NumPy
 integers raise `TypeError` before lookup or boundary handling, even for
-`Fixed` and `None`.
+`Constant` and `None`.
 
 [Neighborhood](NEIGHBORHOODS.md) selects the addresses. Space resolves the
 reads. [Rule](RULES.md) receives the values in the selected order.

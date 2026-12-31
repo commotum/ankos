@@ -16,7 +16,7 @@ pair directly to [rollout](EPISODE.md).
 | --- | --- |
 | `ALPHABET` | `(0, 1)` |
 | `NEIGHBORHOOD` | `((0, -1), (0, 0), (0, 1))` in left/self/right order |
-| `DEFAULT_SPACE` | `spaces.cartesian(("t", "x"), boundary=Fixed(0))` |
+| `DEFAULT_SPACE` | `spaces.cartesian(("t", "x"), boundary=Constant(0))` |
 
 ```text
 rule(number) -> Rule
@@ -43,10 +43,10 @@ boundary law for this finite row.
 from ca import rollout, spaces
 from ca.catalog.automata import elementary_ca
 
-periodic = spaces.cartesian(("t", "x"), boundary=spaces.periodic())
+ring = spaces.cartesian(("t", "x"), boundary=spaces.wrap())
 programs = elementary_ca.programs(
     numbers=(30, 90, 110),
-    spaces=(elementary_ca.DEFAULT_SPACE, periodic),
+    spaces=(elementary_ca.DEFAULT_SPACE, ring),
 )
 
 episodes = [

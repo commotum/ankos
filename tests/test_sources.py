@@ -10,11 +10,11 @@ from ca import Episode, SimpleProgram, Space, State, rollout, seeds, spaces
 def spaces_source() -> Iterator[Space]:
     yield spaces.cartesian(
         axes=("t", "x"),
-        boundary=spaces.fixed(0),
+        boundary=spaces.constant(0),
     )
     yield spaces.cartesian(
         axes=("t", "x"),
-        boundary=spaces.periodic(),
+        boundary=spaces.wrap(),
     )
 
 

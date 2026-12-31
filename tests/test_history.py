@@ -9,14 +9,15 @@ import numpy as np
 import pytest
 
 from ca import (
-    Clamp,
+    Constant,
+    Edge,
     Episode,
-    Fixed,
-    Periodic,
-    Reflective,
+    Reflect,
     Rule,
     SimpleProgram,
     State,
+    Symmetric,
+    Wrap,
     evolve,
     neighborhoods,
     rollout,
@@ -157,7 +158,7 @@ def _reversible_vectorized(neighbors, rule):
 
 
 @pytest.mark.parametrize(
-    "boundary", [Fixed(0), Fixed(1), Periodic(), Reflective(), Clamp()]
+    "boundary", [Constant(0), Constant(1), Wrap(), Edge(), Reflect(), Symmetric()]
 )
 def test_second_order_eca_recovers_previous_row_and_resumes(boundary):
     space = spaces.cartesian(("t", "x"), boundary=boundary)
@@ -220,7 +221,7 @@ def test_graph_neighborhoods_read_the_selected_time_and_preserve_vertex_order(hi
 
 def test_mapped_cartesian_history_compares_by_coordinates_and_resumes():
     program = SimpleProgram(
-        spaces.cartesian(("t", "y", "x"), boundary=Periodic()),
+        spaces.cartesian(("t", "y", "x"), boundary=Wrap()),
         range(100),
         ((-1, 1, 0), (0, 0, 1)),
         max,

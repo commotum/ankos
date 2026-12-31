@@ -33,8 +33,16 @@ def box_wrap(address: Coordinate, state: State) -> Coordinate:
     return tuple(value % size for value, size in _box_axes(address, state))
 
 
+def box_edge(address: Coordinate, state: State) -> Coordinate:
+    """Limit each component to the nearest coordinate on its axis."""
+
+    return tuple(
+        max(0, min(size - 1, value)) for value, size in _box_axes(address, state)
+    )
+
+
 def box_reflect(address: Coordinate, state: State) -> Coordinate:
-    """Mirror each component across the edge cells without repeating them."""
+    """Mirror through the centers of the edge cells, excluding them."""
 
     reflected: list[int] = []
     for value, size in _box_axes(address, state):
@@ -47,16 +55,19 @@ def box_reflect(address: Coordinate, state: State) -> Coordinate:
     return tuple(reflected)
 
 
-def box_clamp(address: Coordinate, state: State) -> Coordinate:
-    """Clamp each component to the nearest coordinate on its axis."""
+def box_symmetric(address: Coordinate, state: State) -> Coordinate:
+    """Mirror across the outer boundaries of the edge cells, repeating them."""
 
-    return tuple(
-        max(0, min(size - 1, value)) for value, size in _box_axes(address, state)
-    )
+    reflected: list[int] = []
+    for value, size in _box_axes(address, state):
+        period = 2 * size
+        pos = value % period
+        reflected.append(pos if pos < size else period - 1 - pos)
+    return tuple(reflected)
 
 
 @dataclass(frozen=True)
-class Fixed:
+class Constant:
     """One constant value for every exterior read."""
 
     value: object
@@ -64,44 +75,55 @@ class Fixed:
     def __post_init__(self) -> None:
         object.__setattr__(self, "value", _freeze(self.value))
 
-    def __reduce__(self) -> tuple[type[Fixed], tuple[object]]:
-        return Fixed, (_unfreeze(self.value),)
+    def __reduce__(self) -> tuple[type[Constant], tuple[object]]:
+        return Constant, (_unfreeze(self.value),)
 
 
 @dataclass(frozen=True)
-class Periodic:
-    """Normalize exterior addresses into realized support."""
+class Wrap:
+    """Wrap exterior addresses around to the opposite side."""
 
     normalize: Callable[[Coordinate, State], Coordinate] = box_wrap
 
     def __post_init__(self) -> None:
         if not callable(self.normalize):
-            raise TypeError("Periodic normalization must be callable")
+            raise TypeError("Wrap normalization must be callable")
 
 
 @dataclass(frozen=True)
-class Reflective:
-    """Reflect exterior addresses across State edges into realized support."""
+class Edge:
+    """Repeat the nearest edge cell for exterior reads."""
+
+    normalize: Callable[[Coordinate, State], Coordinate] = box_edge
+
+    def __post_init__(self) -> None:
+        if not callable(self.normalize):
+            raise TypeError("Edge normalization must be callable")
+
+
+@dataclass(frozen=True)
+class Reflect:
+    """Reflect exterior addresses without repeating the edge cells."""
 
     normalize: Callable[[Coordinate, State], Coordinate] = box_reflect
 
     def __post_init__(self) -> None:
         if not callable(self.normalize):
-            raise TypeError("Reflective normalization must be callable")
+            raise TypeError("Reflect normalization must be callable")
 
 
 @dataclass(frozen=True)
-class Clamp:
-    """Clamp exterior addresses to the nearest realized edge coordinate."""
+class Symmetric:
+    """Reflect exterior addresses with the edge cells repeated."""
 
-    normalize: Callable[[Coordinate, State], Coordinate] = box_clamp
+    normalize: Callable[[Coordinate, State], Coordinate] = box_symmetric
 
     def __post_init__(self) -> None:
         if not callable(self.normalize):
-            raise TypeError("Clamp normalization must be callable")
+            raise TypeError("Symmetric normalization must be callable")
 
 
-Boundary = Fixed | Periodic | Reflective | Clamp | None
+Boundary = Constant | Wrap | Edge | Reflect | Symmetric | None
 
 
 @dataclass(frozen=True)
@@ -119,11 +141,9 @@ class Space:
             raise ValueError("Space axes must begin with explicit time axis 't'")
         if len(set(axes)) != len(axes):
             raise ValueError("Space axes must be unique")
-        if self.boundary is not None and not isinstance(
-            self.boundary, (Fixed, Periodic, Reflective, Clamp)
-        ):
+        if not isinstance(self.boundary, Boundary):
             raise TypeError(
-                "Space boundary must be Fixed, Periodic, Reflective, Clamp, or None"
+                "Space boundary must be Constant, Wrap, Edge, Reflect, Symmetric, or None"
             )
         if not callable(self.coordinates):
             raise TypeError("Space coordinates must be callable")
@@ -137,34 +157,42 @@ class Space:
         return self.ndim - 1
 
 
-def fixed(value: object) -> Fixed:
-    """Return a fixed exterior boundary."""
+def constant(value: object) -> Constant:
+    """Return a constant exterior boundary."""
 
-    return Fixed(value)
+    return Constant(value)
 
 
-def periodic(
+def wrap(
     normalize: Callable[[Coordinate, State], Coordinate] = box_wrap,
-) -> Periodic:
-    """Return a periodic boundary using the supplied normalization."""
+) -> Wrap:
+    """Return a wrapping boundary using the supplied normalization."""
 
-    return Periodic(normalize)
+    return Wrap(normalize)
 
 
-def reflective(
+def edge(
+    normalize: Callable[[Coordinate, State], Coordinate] = box_edge,
+) -> Edge:
+    """Return an edge boundary using the supplied normalization."""
+
+    return Edge(normalize)
+
+
+def reflect(
     normalize: Callable[[Coordinate, State], Coordinate] = box_reflect,
-) -> Reflective:
-    """Return a reflective boundary using the supplied normalization."""
+) -> Reflect:
+    """Return a reflection boundary that excludes the edge cells by default."""
 
-    return Reflective(normalize)
+    return Reflect(normalize)
 
 
-def clamp(
-    normalize: Callable[[Coordinate, State], Coordinate] = box_clamp,
-) -> Clamp:
-    """Return a clamped boundary using the supplied normalization."""
+def symmetric(
+    normalize: Callable[[Coordinate, State], Coordinate] = box_symmetric,
+) -> Symmetric:
+    """Return a reflection boundary that includes the edge cells by default."""
 
-    return Clamp(normalize)
+    return Symmetric(normalize)
 
 
 def cartesian(
@@ -222,33 +250,36 @@ def read(space: Space, state: State, coordinate: Coordinate) -> object:
             raise ValueError("State is incomplete at a realized coordinate")
 
     boundary = space.boundary
-    if isinstance(boundary, Fixed):
+    if boundary is None:
+        raise KeyError(f"coordinate {coordinate!r} is outside realized support")
+    if isinstance(boundary, Constant):
         return boundary.value
-    if isinstance(boundary, (Periodic, Reflective, Clamp)):
-        target = (t, *boundary.normalize(spatial, state))
-        if target not in state:
-            raise ValueError("Space normalization did not resolve to realized support")
-        return state[target]
-    raise KeyError(f"coordinate {coordinate!r} is outside realized support")
+    target = (t, *boundary.normalize(spatial, state))
+    if target not in state:
+        raise ValueError("Space normalization did not resolve to realized support")
+    return state[target]
 
 
 __all__ = [
     "Boundary",
-    "Clamp",
-    "Fixed",
-    "Periodic",
-    "Reflective",
+    "Constant",
+    "Edge",
+    "Reflect",
     "Space",
-    "box_clamp",
+    "Symmetric",
+    "Wrap",
     "box_coordinates",
+    "box_edge",
     "box_reflect",
+    "box_symmetric",
     "box_wrap",
     "cartesian",
-    "clamp",
-    "fixed",
-    "periodic",
+    "constant",
+    "edge",
     "read",
-    "reflective",
+    "reflect",
     "relation_coordinates",
     "relational",
+    "symmetric",
+    "wrap",
 ]

@@ -10,17 +10,19 @@ import numpy as np
 import pytest
 
 from ca import (
-    Clamp,
-    Fixed,
-    Periodic,
-    Reflective,
+    Constant,
+    Edge,
+    Reflect,
     Rule,
     SimpleProgram,
     State,
+    Symmetric,
+    Wrap,
     rollout,
     seeds,
     spaces,
 )
+from ca.core import Boundary
 from ca.rollout import validate_state
 
 
@@ -32,7 +34,7 @@ def _program() -> SimpleProgram:
     return SimpleProgram(
         space=spaces.cartesian(
             axes=("t", "x"),
-            boundary=spaces.fixed(0),
+            boundary=spaces.constant(0),
         ),
         alphabet=(0, 1),
         neighborhood=((0, 0),),
@@ -157,16 +159,16 @@ def test_nested_proxies_arrays_and_bytearrays_are_detached_everywhere():
     array.setflags(write=False)
     dense = State(0, array, relations=MappingProxyType({"tag": proxy}))
     mapped = State(0, MappingProxyType({(0,): proxy}), relations={"tag": proxy})
-    fixed = Fixed(proxy)
+    constant = Constant(proxy)
     backing.clear()
     nested.fill(0)
     data.clear()
-    for cell in (dense[0,], mapped[0,], dense.relations["tag"], fixed.value):
+    for cell in (dense[0,], mapped[0,], dense.relations["tag"], constant.value):
         assert isinstance(cell, MappingProxyType)
         assert cell["payload"] == (b"abc", ((5,),), frozenset({3}))
         assert type(cell["payload"][0]) is bytes
         assert type(cell["payload"][1][0][0]) is int
-    assert pickle.loads(pickle.dumps(fixed)) == fixed
+    assert pickle.loads(pickle.dumps(constant)) == constant
     assert pickle.loads(pickle.dumps(dense)) == mapped
 
 
@@ -195,7 +197,7 @@ def test_scalars_have_the_same_python_type_at_every_ingestion_point(scalar, kind
         seeds.dense([scalar])[0,],
         seeds.dense(np.array([scalar]))[0,],
         State(0, {(0,): scalar})[0,],
-        Fixed(scalar).value,
+        Constant(scalar).value,
     ):
         assert type(value) is kind and value == scalar.item()
 
@@ -430,7 +432,7 @@ def test_box_support_requires_python_integer_keys_on_every_slice(address):
         assert (0, address) not in state
         with pytest.raises(KeyError):
             state[0, address]
-        for boundary in (None, Fixed(0), Periodic(), Reflective(), Clamp()):
+        for boundary in (None, Constant(0), Wrap(), Edge(), Reflect(), Symmetric()):
             space = spaces.cartesian(("t", "x"), boundary=boundary)
             with pytest.raises(TypeError, match="integers"):
                 spaces.read(space, state, (0, address))
@@ -579,42 +581,53 @@ def test_space_rank_and_axis_names() -> None:
         spaces.relation_coordinates(State(0, {(0, 0, 0): 1}))
 
 
-def test_boundaries_are_typed_and_fixed_values_must_match_the_alphabet() -> None:
-    assert spaces.fixed(1) == Fixed(1)
-    assert spaces.periodic() == Periodic(spaces.box_wrap)
-    assert spaces.reflective() == Reflective(spaces.box_reflect)
-    assert spaces.clamp() == Clamp(spaces.box_clamp)
-    with pytest.raises(TypeError, match="Reflective normalization must be callable"):
-        Reflective(None)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="Clamp normalization must be callable"):
-        Clamp(None)  # type: ignore[arg-type]
+def test_boundary_types_and_constant_alphabet_validation() -> None:
+    assert Boundary is spaces.Boundary
+    assert Boundary == Constant | Wrap | Edge | Reflect | Symmetric | None
+    assert spaces.constant(1) == Constant(1)
     with pytest.raises(TypeError, match="boundary"):
-        spaces.cartesian(("t", "x"), boundary=("fixed", 0))  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="fixed boundary"):
+        spaces.cartesian(("t", "x"), boundary=("constant", 0))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="constant boundary"):
         SimpleProgram(
-            space=spaces.cartesian(("t", "x"), boundary=Fixed(2)),
+            space=spaces.cartesian(("t", "x"), boundary=Constant(2)),
             alphabet=(0, 1),
             neighborhood=((0, 0),),
             rule=_identity_rule,
         )
 
 
-def test_box_normalizers_require_matching_integer_addresses() -> None:
+@pytest.mark.parametrize(
+    "kind, helper, normalize",
+    [
+        (Wrap, spaces.wrap, spaces.box_wrap),
+        (Edge, spaces.edge, spaces.box_edge),
+        (Reflect, spaces.reflect, spaces.box_reflect),
+        (Symmetric, spaces.symmetric, spaces.box_symmetric),
+    ],
+)
+def test_boundary_helpers_and_box_normalizers(kind, helper, normalize):
+    assert helper() == kind() == kind(normalize)
+    with pytest.raises(
+        TypeError, match=f"{kind.__name__} normalization must be callable"
+    ):
+        kind(None)
+
     state = seeds.dense([[[0, 1, 2]]])
     vertices = seeds.relational({(0, "a"): 1}, {})
-    for normalize in (spaces.box_wrap, spaces.box_reflect, spaces.box_clamp):
-        for address in ((True, 1), (0, 1.5), ("x", 0)):
-            with pytest.raises(TypeError, match="integers"):
-                normalize(address, state)
-        for address in ((0,), (0, 1, 2)):
-            with pytest.raises(ValueError, match="rank"):
-                normalize(address, state)
-        with pytest.raises(ValueError, match="Cartesian box"):
-            normalize((0,), vertices)
+    for address in ((True, 1), (0, 1.5), ("x", 0)):
+        with pytest.raises(TypeError, match="integers"):
+            normalize(address, state)
+    for address in ((0,), (0, 1, 2)):
+        with pytest.raises(ValueError, match="rank"):
+            normalize(address, state)
+    with pytest.raises(ValueError, match="Cartesian box"):
+        normalize((0,), vertices)
 
 
-@pytest.mark.parametrize("boundary", [Reflective(), Clamp()])
-def test_boundary_survives_pickle(boundary: Reflective | Clamp) -> None:
+@pytest.mark.parametrize(
+    "boundary", [Constant(0), Wrap(), Edge(), Reflect(), Symmetric()]
+)
+def test_boundary_survives_pickle(boundary: Boundary) -> None:
     space = spaces.cartesian(("t", "x"), boundary=boundary)
     program = SimpleProgram(space, (0, 1), ((0, -1),), _identity_rule)
     initial = seeds.dense([[0, 1, 0]])
@@ -633,7 +646,7 @@ def test_program_rejects_neighborhood_offsets_with_wrong_rank(offset):
         SimpleProgram(
             space=spaces.cartesian(
                 axes=("t", "x"),
-                boundary=spaces.fixed(0),
+                boundary=spaces.constant(0),
             ),
             alphabet=(0, 1),
             neighborhood=(offset,),

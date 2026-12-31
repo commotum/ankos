@@ -11,14 +11,15 @@ import numpy as np
 import pytest
 
 from ca import (
-    Clamp,
+    Constant,
+    Edge,
     Episode,
-    Fixed,
-    Periodic,
-    Reflective,
+    Reflect,
     Rule,
     SimpleProgram,
     State,
+    Symmetric,
+    Wrap,
     alphabets,
     evolve,
     neighborhoods,
@@ -28,7 +29,7 @@ from ca import (
     spaces,
     step,
 )
-from ca._numpy import gather_neighbors, numpy_ineligibility_reason
+from ca._numpy import _symmetric_indices, gather_neighbors, numpy_ineligibility_reason
 from ca.catalog.automata import elementary_ca as eca
 from ca.core.states import _cell_array, _stack_arrays
 
@@ -42,7 +43,7 @@ def _parity(program: SimpleProgram, initial: State, limit: int = 4) -> Episode:
 
 
 @pytest.mark.parametrize(
-    "boundary", [Fixed(0), Fixed(1), Periodic(), Reflective(), Clamp()]
+    "boundary", [Constant(0), Constant(1), Wrap(), Edge(), Reflect(), Symmetric()]
 )
 @pytest.mark.parametrize("width", [1, 2, 7, 15])
 def test_all_elementary_rules(width, boundary):
@@ -54,7 +55,7 @@ def test_all_elementary_rules(width, boundary):
 
 @pytest.mark.parametrize("shape", [(), (5,), (1, 4), (3, 4), (2, 1, 3), (2, 3, 4)])
 @pytest.mark.parametrize(
-    "boundary", [Fixed(0), Fixed(1), Periodic(), Reflective(), Clamp()]
+    "boundary", [Constant(0), Constant(1), Wrap(), Edge(), Reflect(), Symmetric()]
 )
 def test_scalar_rules_in_box_order(shape, boundary):
     rank = len(shape)
@@ -82,18 +83,90 @@ def test_strict_boundaries():
                 step(exterior, initial, backend=backend)
 
 
-@pytest.mark.parametrize("boundary", [Fixed(1), Periodic(), Reflective(), Clamp()])
+@pytest.mark.parametrize(
+    "boundary", [None, Constant(0), Wrap(), Edge(), Reflect(), Symmetric()]
+)
+@pytest.mark.parametrize("dt", [-3, 1])
+def test_gather_checks_every_time_before_spatial_reads(boundary, dt):
+    window = np.arange(6).reshape(2, 3)
+    for offsets in (((dt, 0),), ((0, -1), (dt, 99))):
+        with pytest.raises(KeyError, match="outside State history"):
+            gather_neighbors(window, offsets, boundary)
+
+
+@pytest.mark.parametrize(
+    "boundary, mode",
+    [
+        (Constant(0), "constant"),
+        (Wrap(), "wrap"),
+        (Edge(), "edge"),
+        (Reflect(), "reflect"),
+        (Symmetric(), "symmetric"),
+    ],
+)
+@pytest.mark.parametrize(
+    "shape", [(1,), (2,), (5,), (1, 4), (4, 1), (3, 5), (1, 2, 1), (2, 3, 5)]
+)
+def test_cartesian_reads_and_gathers_match_numpy_pad(shape, boundary, mode):
+    grid = np.arange(1, np.prod(shape) + 1).reshape(shape)
+    state = seeds.dense(grid[None], start_time=7)
+    axes = ("t", "z", "y", "x")[: grid.ndim + 1]
+    space = spaces.cartesian(axes, boundary=boundary)
+
+    # Cross several widths on every axis, including mixed-sign corners.
+    pad = 13
+    kwargs = (
+        {"constant_values": boundary.value} if isinstance(boundary, Constant) else {}
+    )
+    padded = np.pad(grid, pad, mode=mode, **kwargs)
+    shifts = (-pad, -2, -1, 0, 1, 2, pad)
+    offsets = tuple((0, *delta) for delta in product(shifts, repeat=grid.ndim))
+    gathered = gather_neighbors(state.as_array(), offsets, boundary)
+    assert gathered.shape == (len(offsets), *shape)
+    for source in np.ndindex(shape):
+        for i, offset in enumerate(offsets):
+            address = tuple(x + d for x, d in zip(source, offset[1:]))
+            expected = padded[tuple(pad + x for x in address)]
+            assert spaces.read(space, state, (7, *address)) == expected
+            assert gathered[(i, *source)] == expected
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 7])
+def test_symmetric_indices_at_arbitrary_distance(size):
+    grid = np.arange(size)
+    state = seeds.dense(grid[None])
+    # Read a full row from a bounded sample of NumPy's repeating pattern.
+    period = 2 * size
+    padded = np.pad(grid, (0, period), mode="symmetric")
+    for delta in (-(10**100), -(10**30), -17, 17, 10**30, 10**100):
+        start = delta % period
+        expected = padded[start : start + size]
+        indices = _symmetric_indices(size, delta)
+        assert indices.dtype == np.intp
+        np.testing.assert_array_equal(indices, expected)
+        for i in range(size):
+            assert spaces.box_symmetric((i + delta,), state) == (expected[i],)
+
+
+@pytest.mark.parametrize(
+    "boundary", [Constant(1), Wrap(), Edge(), Reflect(), Symmetric()]
+)
 def test_offsets_larger_than_the_grid(boundary):
     program = SimpleProgram(
         spaces.cartesian(("t", "x"), boundary=boundary),
         tuple(range(7)),
-        tuple((0, d) for d in (10, -10, 11, -12, 0, 100, -100)),
+        tuple(
+            (0, d)
+            for d in (10, -10, 11, -12, 0, 10**30, -(10**30), 10**100, -(10**100))
+        ),
         lambda obs: sum(i * v for i, v in enumerate(obs, 1)) % 7,
     )
     _parity(program, seeds.dense([[1, 3, 2, 5, 0]]))
 
 
-@pytest.mark.parametrize("boundary", [Periodic(), Reflective(), Clamp()])
+@pytest.mark.parametrize(
+    "boundary", [Constant(()), Wrap(), Edge(), Reflect(), Symmetric()]
+)
 @pytest.mark.parametrize(
     "shape", [(1,), (2,), (4,), (3, 3), (1, 4), (3, 3, 3), (2, 1, 3), (1, 2, 3, 2)]
 )
@@ -107,6 +180,8 @@ def test_gather_matches_each_spatial_read(shape, boundary):
         (-100, 10, -1, 0)[:rank],
         (2**100 + 1,) * rank,
         (-(2**100 + 1),) * rank,
+        (10**100, -(10**100), 10**30, -(10**30))[:rank],
+        (-(10**100), 10**100, -(10**30), 10**30)[:rank],
     )
     offsets = tuple((0, *offset) for offset in spatial)
     neighbors = gather_neighbors(initial.values, offsets, boundary)
@@ -133,15 +208,15 @@ def test_empty_neighborhood(shape):
 
 
 @pytest.mark.parametrize(
-    "value, dtype", [(0.5, object), ("x", object), ((0, 0), object)]
+    "value, dtype", [(0.5, object), (10**100, object), ("x", object), ((0, 0), object)]
 )
-def test_fixed_padding_preserves_exterior_values(value, dtype):
+def test_constant_padding_preserves_exterior_values(value, dtype):
     initial = seeds.dense([[1, 0, 0]])
-    neighbors = gather_neighbors(initial.values, ((0, -1), (0, 1)), Fixed(value))
+    neighbors = gather_neighbors(initial.values, ((0, -1), (0, 1)), Constant(value))
     assert neighbors.dtype == dtype
     assert neighbors.tolist() == [[value, 1, 0], [0, 0, value]]
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Fixed(value)),
+        spaces.cartesian(("t", "x"), boundary=Constant(value)),
         (0, 1, value),
         ((0, -1),),
         lambda obs: obs[0],
@@ -150,9 +225,9 @@ def test_fixed_padding_preserves_exterior_values(value, dtype):
     assert type(episode[1, 1]) is int
 
 
-def test_vectorized_fixed_float_boundary():
+def test_vectorized_constant_float_boundary():
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Fixed(0.5)),
+        spaces.cartesian(("t", "x"), boundary=Constant(0.5)),
         (0, 1, 0.5),
         ((0, -1),),
         Rule("shift", lambda obs: obs[0], vectorized=lambda neighbors: neighbors[0]),
@@ -166,9 +241,9 @@ def test_vectorized_fixed_float_boundary():
 @pytest.mark.parametrize(
     "interior, exterior", [(True, 1), (1, False), (0.5, 1j), (1j, 1), (0.5, 1)]
 )
-def test_fixed_mixed_categories_stay_distinct_for_every_lag(interior, exterior):
+def test_constant_mixed_categories_stay_distinct_for_every_lag(interior, exterior):
     window = np.full((2, 2), interior)
-    neighbors = gather_neighbors(window, ((0, -1), (-1, 0)), Fixed(exterior))
+    neighbors = gather_neighbors(window, ((0, -1), (-1, 0)), Constant(exterior))
     assert neighbors.dtype == object
     assert type(neighbors[0, 0]) is type(exterior)
     assert all(type(x) is type(interior) for x in neighbors.flat[1:])
@@ -176,7 +251,7 @@ def test_fixed_mixed_categories_stay_distinct_for_every_lag(interior, exterior):
 
 def test_mixed_integer_reads_stay_exact():
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Fixed(-1)),
+        spaces.cartesian(("t", "x"), boundary=Constant(-1)),
         lambda value: type(value) is int,
         ((0, -1),),
         lambda obs: obs[0] ^ 1,
@@ -184,7 +259,7 @@ def test_mixed_integer_reads_stay_exact():
     initial = seeds.dense(np.array([[0, 1, 0]], dtype=np.uint64))
     assert _parity(program, initial).values[1].tolist() == [-2, 1, 0]
     large = np.array([[2**53 + 1]])
-    neighbors = gather_neighbors(large, ((0, -1), (0, 0)), Fixed(0.5))
+    neighbors = gather_neighbors(large, ((0, -1), (0, 0)), Constant(0.5))
     assert neighbors.tolist() == [[0.5], [2**53 + 1]]
 
 
@@ -310,9 +385,11 @@ def test_narrow_float_and_complex_cells_widen_only_when_needed(
 @pytest.mark.parametrize(
     "boundary, left",
     [
-        (Fixed(("bg", 0)), ("bg", 0)),
-        (Reflective(), ("inactive", 1)),
-        (Clamp(), ("active", 0)),
+        (Constant(("bg", 0)), ("bg", 0)),
+        (Wrap(), ("inactive", 1)),
+        (Edge(), ("active", 0)),
+        (Reflect(), ("inactive", 1)),
+        (Symmetric(), ("active", 0)),
     ],
 )
 def test_tuple_cells_at_boundaries_and_pickle(boundary, left):
@@ -345,7 +422,7 @@ def test_lookup_table_big_endian_indexing_and_pickle(alphabet):
     result = rule.vectorized(np.asarray(patterns).T, *rule.parameters)
     assert result.tolist() == table
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Periodic()),
+        spaces.cartesian(("t", "x"), boundary=Wrap()),
         alphabet,
         eca.NEIGHBORHOOD,
         rule,
@@ -417,7 +494,7 @@ def test_evolve_validates_once_and_advances_on_demand(backend):
         return value in (0, 1)
 
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Periodic()),
+        spaces.cartesian(("t", "x"), boundary=Wrap()),
         accepts,
         eca.NEIGHBORHOOD,
         eca.rule(30),
@@ -481,9 +558,10 @@ def test_invalid_vectorized_results_are_rejected(result, error, message):
 @pytest.mark.parametrize(
     "boundary, reason",
     [
-        (Periodic, "Periodic boundaries must use box_wrap"),
-        (Reflective, "Reflective boundaries must use box_reflect"),
-        (Clamp, "Clamp boundaries must use box_clamp"),
+        (Wrap, "Wrap boundaries must use box_wrap"),
+        (Edge, "Edge boundaries must use box_edge"),
+        (Reflect, "Reflect boundaries must use box_reflect"),
+        (Symmetric, "Symmetric boundaries must use box_symmetric"),
     ],
 )
 def test_custom_normalizers_require_python(boundary, reason):
@@ -503,7 +581,7 @@ def test_custom_normalizers_require_python(boundary, reason):
 
 
 def test_numpy_rejects_ineligible_inputs_and_auto_falls_back():
-    line = spaces.cartesian(("t", "x"), boundary=Fixed(0))
+    line = spaces.cartesian(("t", "x"), boundary=Constant(0))
     dense = seeds.dense([[1, 0]])
     mapped = State(0, dense.as_mapping())
     relational = seeds.relational({(0, "a"): 0, (0, "b"): 1}, {})
@@ -526,9 +604,9 @@ def test_numpy_rejects_ineligible_inputs_and_auto_falls_back():
             rollout(program, initial, 0, backend="numpy")
 
 
-def test_fractional_offsets_cannot_be_resolved_as_fixed_exterior_reads():
+def test_fractional_offsets_cannot_be_resolved_as_constant_exterior_reads():
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Fixed(0)), (0, 1), ((0, 0.5),), sum
+        spaces.cartesian(("t", "x"), boundary=Constant(0)), (0, 1), ((0, 0.5),), sum
     )
     initial = seeds.dense([[0, 1]])
     for backend in ("auto", "python"):
@@ -545,7 +623,7 @@ def test_backend_validation_is_eager(operation, args):
 
 
 @pytest.mark.parametrize("shape", [(), (5,), (2, 3)])
-@pytest.mark.parametrize("boundary", [None, Reflective(), Clamp()])
+@pytest.mark.parametrize("boundary", [None, Wrap(), Edge(), Reflect(), Symmetric()])
 @pytest.mark.parametrize("backend", ["numpy", "auto"])
 def test_numeric_episodes_share_one_read_only_buffer(shape, boundary, backend):
     space = spaces.cartesian(("t", "x", "y")[: len(shape) + 1], boundary=boundary)
@@ -781,7 +859,9 @@ def test_timeline_does_not_round_large_unsigned_seed_values(history, limit):
     assert initial != seeds.dense(np.full(history, float(large)))
 
 
-@pytest.mark.parametrize("boundary", [Fixed(0), Periodic(), Reflective(), Clamp()])
+@pytest.mark.parametrize(
+    "boundary", [Constant(0), Wrap(), Edge(), Reflect(), Symmetric()]
+)
 def test_mixed_spacetime_gather_preserves_duplicates_and_order(boundary):
     window = np.arange(18).reshape(3, 2, 3)
     state = seeds.dense(window, start_time=-1)
@@ -795,11 +875,11 @@ def test_mixed_spacetime_gather_preserves_duplicates_and_order(boundary):
     assert not np.shares_memory(neighbors, window)
 
 
-def test_fixed_padding_promotes_only_one_lag_without_rounding_other_lags():
+def test_constant_padding_promotes_only_one_lag_without_rounding_other_lags():
     large = 2**63 + 1
     window = np.array([[large, 0], [1, 0]], dtype=np.uint64)
     offsets = ((0, -1), (-1, 0), (0, 0), (-1, 0))
-    neighbors = gather_neighbors(window, offsets, Fixed(0.5))
+    neighbors = gather_neighbors(window, offsets, Constant(0.5))
     assert neighbors.dtype == object
     assert neighbors.tolist() == [[0.5, 1], [large, 0], [1, 0], [large, 0]]
 
@@ -808,7 +888,7 @@ def test_fixed_padding_promotes_only_one_lag_without_rounding_other_lags():
 def test_temporal_cells_survive_padding_and_mixed_object_timelines(dtype):
     initial = seeds.dense(np.array([["NaT", 1], [2, "NaT"]], dtype=dtype))
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Fixed("edge")),
+        spaces.cartesian(("t", "x"), boundary=Constant("edge")),
         lambda value: isinstance(value, (str, tuple, np.datetime64, np.timedelta64)),
         ((0, -1), (-1, 0)),
         lambda observed: observed,
@@ -838,7 +918,7 @@ def test_mutating_vectorized_hooks_cannot_edit_history_or_retained_rows(offsets)
         return output
 
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Periodic()),
+        spaces.cartesian(("t", "x"), boundary=Wrap()),
         (0, 1),
         offsets,
         Rule("copy", lambda obs: obs[0], vectorized=mutate),

@@ -22,7 +22,7 @@ NEIGHBORHOOD = (
 )
 DEFAULT_SPACE = space_values.cartesian(
     ("t", "x"),
-    boundary=space_values.fixed(0),
+    boundary=space_values.constant(0),
 )
 
 

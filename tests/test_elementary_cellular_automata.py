@@ -72,36 +72,36 @@ def test_rollout_can_resume_at_any_intermediate_state() -> None:
 
 def test_boundary_choice_changes_edge_reads_without_changing_seed() -> None:
     seed = seeds.dense([[1, 0, 0, 0, 0]])
-    fixed_zero = spaces.cartesian(
+    constant_zero = spaces.cartesian(
         axes=("t", "x"),
-        boundary=spaces.fixed(0),
+        boundary=spaces.constant(0),
     )
-    fixed_one = spaces.cartesian(
+    constant_one = spaces.cartesian(
         axes=("t", "x"),
-        boundary=spaces.fixed(1),
+        boundary=spaces.constant(1),
     )
     wrapped = spaces.cartesian(
         axes=("t", "x"),
-        boundary=spaces.periodic(),
+        boundary=spaces.wrap(),
     )
-    fixed = rollout(eca.program(90), seed, limit=1)
-    periodic = rollout(eca.program(90, space=wrapped), seed, limit=1)
+    constant = rollout(eca.program(90), seed, limit=1)
+    wrap = rollout(eca.program(90, space=wrapped), seed, limit=1)
     one = rollout(
-        eca.program(90, space=fixed_one),
+        eca.program(90, space=constant_one),
         seeds.dense([[0] * 5]),
         limit=1,
     )
 
-    assert eca.DEFAULT_SPACE == fixed_zero
+    assert eca.DEFAULT_SPACE == constant_zero
     assert tuple(
-        eca.programs(numbers=(90,), spaces=(fixed_zero, fixed_one, wrapped))
+        eca.programs(numbers=(90,), spaces=(constant_zero, constant_one, wrapped))
     ) == (
-        eca.program(90, space=fixed_zero),
-        eca.program(90, space=fixed_one),
+        eca.program(90, space=constant_zero),
+        eca.program(90, space=constant_one),
         eca.program(90, space=wrapped),
     )
-    assert _row(fixed[1:2], 5) == (0, 1, 0, 0, 0)
-    assert _row(periodic[1:2], 5) == (0, 1, 0, 0, 1)
+    assert _row(constant[1:2], 5) == (0, 1, 0, 0, 0)
+    assert _row(wrap[1:2], 5) == (0, 1, 0, 0, 1)
     assert _row(one[1:2], 5) == (1, 0, 0, 0, 1)
 
 

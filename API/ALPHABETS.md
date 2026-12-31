@@ -29,7 +29,7 @@ assert alphabets.accepts_array(binary, np.array([[0, 1], [1, 0]]))
   an `np.ndarray`. It uses NumPy operations for common finite numeric
   Alphabets and falls back to individual membership checks.
 
-[SimpleProgram](SIMPLEPROGRAM.md) checks a fixed boundary value at
+[SimpleProgram](SIMPLEPROGRAM.md) checks `Constant.value` at
 construction. [Execution](EPISODE.md) checks every slice of the initial
 history and each new value produced by the Rule. These checks use the
 [canonical cell value](STATES.md) that a scalar Rule will observe. For
