@@ -139,8 +139,8 @@ def test_ar2_chronological_seed_current_first_reads_and_wide_arithmetic(a, b):
     python = _check_windows(program, initial, 40, "python")
     numpy = _check_windows(program, initial, 40, "numpy")
     assert numpy == python
-    assert numpy.to_array().dtype == np.uint8
-    assert numpy.to_array().tolist() == expected
+    assert numpy.as_array().dtype == np.uint8
+    assert numpy.as_array().tolist() == expected
     if (a, b) == (1, 1):
         assert numpy[1:3] == seeds.dense([3, 5])
         assert numpy[2:4] == seeds.dense([5, 8], start_time=1)
@@ -232,6 +232,6 @@ def test_mapped_cartesian_history_compares_by_coordinates_and_resumes():
     episode = _check_windows(program, mapped, 4, "auto")
     assert episode == rollout(program, dense, 4, backend="numpy")
     assert episode.data.support == mapped.support
-    assert episode.shape == (6, 6)
-    assert episode.to_array().shape == (6, 2, 3)
-    assert not episode.to_array().flags.writeable
+    assert episode.shape == (6, 2, 3)
+    assert episode.as_array().shape == (6, 2, 3)
+    assert not episode.as_array().flags.writeable

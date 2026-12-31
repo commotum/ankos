@@ -22,12 +22,14 @@ from .core.states import (
     State,
     _cell_array,
     _frames,
+    _freeze,
     _is_int,
     _shift_window,
+    _spatial_box_shape,
     _stack_arrays,
-    _unwrap,
 )
 from .simpleprograms import SimpleProgram
+from .utils import selector
 
 
 @dataclass(frozen=True)
@@ -37,11 +39,29 @@ class Episode:
     program: SimpleProgram
     data: State
 
+    __hash__ = None  # type: ignore[assignment]
+    __iter__ = None
+    __reversed__ = None
+
     def __post_init__(self) -> None:
         if not isinstance(self.program, SimpleProgram):
             raise TypeError("Episode.program must be a SimpleProgram")
         if not isinstance(self.data, State):
             raise TypeError("Episode.data must be a State")
+        if len(self.data) < self.program.history:
+            raise ValueError(
+                f"Episode requires at least {self.program.history} history slice(s)"
+            )
+        _validate_compatibility(self.program, self.data)
+
+    @classmethod
+    def _from_trusted(cls, program: SimpleProgram, data: State) -> Episode:
+        """Rollouts already checked the initial window and every new cell."""
+
+        episode = object.__new__(cls)
+        object.__setattr__(episode, "program", program)
+        object.__setattr__(episode, "data", data)
+        return episode
 
     @property
     def values(self) -> np.ndarray | Mapping[Coordinate, object]:
@@ -56,8 +76,20 @@ class Episode:
         return self.data.time
 
     @property
+    def times(self) -> range:
+        return self.data.times
+
+    @property
     def shape(self) -> tuple[int, ...]:
         return self.data.shape
+
+    @property
+    def is_dense(self) -> bool:
+        return self.data.is_dense
+
+    @property
+    def support(self) -> tuple[Coordinate, ...] | None:
+        return self.data.support
 
     @property
     def relations(self) -> Mapping[str, object]:
@@ -65,6 +97,9 @@ class Episode:
 
     def __len__(self) -> int:
         return len(self.data)
+
+    def __contains__(self, coordinate: object) -> bool:
+        return coordinate in self.data
 
     @overload
     def __getitem__(self, key: slice) -> State: ...
@@ -75,14 +110,19 @@ class Episode:
     def __getitem__(self, key: Coordinate | slice) -> object:
         return self.data[key]
 
-    def to_array(self) -> np.ndarray:
+    def as_array(self) -> np.ndarray:
         """Return the complete read-only Cartesian timeline."""
 
         return self.data.as_array()
 
+    def as_mapping(self) -> Mapping[Coordinate, object]:
+        return self.data.as_mapping()
 
-def _support(space: Space, state: State) -> set[Coordinate]:
+
+def _coordinates(space: Space, state: State) -> tuple[Coordinate, ...]:
     spatial = tuple(space.coordinates(state))
+    if space.coordinates is spaces.box_coordinates:
+        return spatial
     if any(
         not isinstance(item, tuple) or len(item) != space.spatial_ndim
         for item in spatial
@@ -91,7 +131,43 @@ def _support(space: Space, state: State) -> set[Coordinate]:
     expected = set(spatial)
     if len(expected) != len(spatial):
         raise ValueError("Space produced duplicate realized coordinates")
-    return expected
+    actual = set(
+        state.support if state.support is not None else spaces.box_coordinates(state)
+    )
+    if actual != expected or any(
+        (state.time, *point) not in state for point in spatial
+    ):
+        raise ValueError(
+            "State must cover the complete realized Space support "
+            f"(missing={len(expected - actual)}, extra={len(actual - expected)})"
+        )
+    return spatial
+
+
+def _validate_support(space: Space, state: State) -> None:
+    if space.coordinates is spaces.box_coordinates:
+        if len(_spatial_box_shape(state)) != space.spatial_ndim:
+            raise ValueError("State rank does not match Space axes")
+        return
+
+    _coordinates(space, state)
+    # Custom enumerators must agree with the State both as a whole and
+    # when each time slice is viewed in isolation.
+    if space.coordinates is not spaces.relation_coordinates and len(state) > 1:
+        for i in range(len(state)):
+            _coordinates(space, state[i : i + 1])
+
+
+def _validate_compatibility(program: SimpleProgram, state: State) -> None:
+    _validate_support(program.space, state)
+    if state.is_dense:
+        if not alphabets.accepts_array(program.alphabet, state.as_array()):
+            raise ValueError("State values outside Alphabet")
+    elif not all(
+        alphabets.accepts(program.alphabet, value)
+        for value in state.as_mapping().values()
+    ):
+        raise ValueError("State values outside Alphabet")
 
 
 def validate_state(program: SimpleProgram, state: State) -> None:
@@ -107,74 +183,55 @@ def validate_state(program: SimpleProgram, state: State) -> None:
         raise ValueError(
             f"program requires exactly {history} history slice(s), got {len(state)}"
         )
-    space = program.space
-    if space.coordinates is spaces.box_coordinates and state.is_dense:
-        array = state.as_array()
-        if array.ndim != space.ndim:
-            raise ValueError("dense State rank does not match Space axes")
-        if not alphabets.accepts_array(program.alphabet, array):
-            raise ValueError("State values outside Alphabet")
-        return
-
-    # State guarantees this support at every time. A custom enumerator must
-    # agree on the entire window and on each slice viewed in isolation.
-    expected = _support(space, state)
-    actual = set(
-        state.support if state.support is not None else spaces.box_coordinates(state)
-    )
-    if actual != expected:
-        raise ValueError(
-            "State must cover the complete realized Space support "
-            f"(missing={len(expected - actual)}, extra={len(actual - expected)})"
-        )
-    if space.coordinates not in (spaces.box_coordinates, spaces.relation_coordinates):
-        for i in range(len(state)):
-            if _support(space, state[i : i + 1]) != expected:
-                raise ValueError("Space support must be identical at every time")
-
-    invalid = sum(
-        not alphabets.accepts(program.alphabet, value)
-        for value in state.as_mapping().values()
-    )
-    if invalid:
-        raise ValueError(f"State values outside Alphabet at {invalid} coordinate(s)")
+    _validate_compatibility(program, state)
 
 
 def _step_python(program: SimpleProgram, state: State) -> State:
-    coordinates = tuple(program.space.coordinates(state))
-    dense = program.space.coordinates is spaces.box_coordinates and state.is_dense
+    space = program.space
+    coordinates = _coordinates(space, state)
+    neighborhood = program.neighborhood
+    rows = (
+        neighborhood._validated_rows(state)
+        if isinstance(neighborhood, neighborhoods._Relation)
+        else None
+    )
     cells: list[object] = []
     for spatial in coordinates:
         source = (state.time, *spatial)
-        addresses = neighborhoods.resolve(program.neighborhood, source, state)
-        observed = tuple(
-            spaces.read(program.space, state, address) for address in addresses
+        addresses = (
+            selector.follow_relation(source, rows)
+            if rows is not None
+            else neighborhoods.resolve(neighborhood, source, state)
         )
-        value = program.rule(observed)
+        observed = tuple(spaces.read(space, state, address) for address in addresses)
+        value = _freeze(program.rule(observed))
         if not alphabets.accepts(program.alphabet, value):
             raise ValueError(f"Rule output at {spatial!r} is outside Alphabet")
-        cells.append(_unwrap(value))
+        cells.append(value)
 
-    if dense:
+    if state.is_dense:
+        if space.coordinates is not spaces.box_coordinates:
+            by_point = dict(zip(coordinates, cells))
+            cells = [by_point[p] for p in spaces.box_coordinates(state)]
         window = state.as_array()
         frame = _cell_array(cells, window.shape[1:], dtype=window.dtype)
-        return State(
-            state.start_time + 1,
-            _shift_window(window, frame),
-            relations=state.relations,
+        successor = state._with_values(
+            state.start_time + 1, _shift_window(window, frame)
         )
-
-    values = {
-        (t, *point): state[(t, *point)]
-        for t in state.times[1:]
-        for point in coordinates
-    }
-    values.update(
-        ((state.time + 1, *point), value) for point, value in zip(coordinates, cells)
-    )
-    return State(
-        state.start_time + 1, values, state.support or coordinates, state.relations
-    )
+    else:
+        values = {
+            (t, *point): state[(t, *point)]
+            for t in state.times[1:]
+            for point in coordinates
+        }
+        values.update(
+            ((state.time + 1, *point), value)
+            for point, value in zip(coordinates, cells)
+        )
+        successor = state._with_values(state.start_time + 1, values)
+    if space.coordinates not in (spaces.box_coordinates, spaces.relation_coordinates):
+        _validate_support(space, successor)
+    return successor
 
 
 _Step = Callable[[SimpleProgram, State], State]
@@ -223,20 +280,18 @@ def rollout(
         raise ValueError("rollout limit must be a nonnegative integer")
     advance = _select_step(program, initial, backend)
     if limit == 0:
-        return Episode(program, initial)
+        return Episode._from_trusted(program, initial)
     if advance is step_numpy:
         return rollout_numpy(program, initial, limit)
 
     state = initial
-    if program.space.coordinates is spaces.box_coordinates and initial.is_dense:
+    if initial.is_dense:
         frames = _frames(initial.as_array())
         for _ in range(limit):
             state = advance(program, state)
             # Retain only the new frame, not its entire history window.
             frames.append(state.as_array()[-1, ...].copy())
-        data = State(
-            initial.start_time, _stack_arrays(frames), relations=initial.relations
-        )
+        data = initial._with_values(initial.start_time, _stack_arrays(frames))
     else:
         values = dict(initial.as_mapping())
         for _ in range(limit):
@@ -245,8 +300,8 @@ def rollout(
             for point in state.support:
                 key = (state.time, *point)
                 values[key] = state[key]
-        data = State(initial.start_time, values, state.support, initial.relations)
-    return Episode(program, data)
+        data = initial._with_values(initial.start_time, values)
+    return Episode._from_trusted(program, data)
 
 
 __all__ = ["Episode", "evolve", "rollout", "step", "validate_state"]

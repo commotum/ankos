@@ -29,9 +29,9 @@ episode = rollout(program, initial, limit=2)
 
 assert program.history == 1
 assert episode.program is program
-assert episode.data.times == range(7, 10)
+assert episode.times == range(7, 10)
 assert episode.shape == (3, 5)
-assert episode[8, 1] == 1
+assert (8, 1) in episode and episode[8, 1] == 1
 assert episode[:1] == initial
 assert episode[1:2] == step(program, initial)
 
@@ -53,13 +53,17 @@ Space axes begin with `"t"`. `space.spatial_ndim == space.ndim - 1`.
 `space.coordinates(state)` enumerates spatial tuples for one slice.
 `spaces.cartesian` uses a zero-based box. `spaces.relational` uses ordered
 vertices. Both accept `Boundary = Fixed | Periodic | Reflective | Clamp | None`.
-The default `None` raises `KeyError` on exterior reads.
+The default `None` raises `KeyError` on exterior reads. Cartesian reads
+require Python integers, excluding booleans, on every axis. Custom Spaces
+must enumerate unique, rank-matching addresses on every window and slice.
 
 At source `(state.time, *spatial)`, `neighborhoods.resolve` adds the offsets
 in order or calls `neighborhood(source, state)`. Each `dt` is an integer
 at most zero. `dt=0` reads the newest slice. `dt=-1` reads its predecessor.
 `spaces.read(space, state, coordinate)` checks time before applying any
 spatial boundary. The Rule receives the resulting values in read order.
+Fixed values and Rule outputs undergo the same scalar conversion and
+recursive freezing as [State cells](API/STATES.md) before Alphabet checks.
 
 `program.history` is the required window length `H`. For fixed offsets it is
 one minus the smallest `dt`, or one for an empty tuple. A callable can set
@@ -69,19 +73,28 @@ a positive integer `.history` and otherwise uses one.
 
 ```text
 seeds.dense(values, *, start_time=0, relations=...) -> State
-seeds.relational(values, relations, *, vertices=None, start_time=None) -> State
+seeds.relational(values, relations=..., *, vertices=None, start_time=None) -> State
 ```
 
 [Dense seeds](API/SEEDS.md) take a rectangular sequence or NumPy array of
-shape `(T, *spatial)`, oldest first. Relational seeds take a mapping keyed
-by `(t, v)` with the same vertices at each time. The earliest key supplies
-the default start time.
+shape `(T, *spatial)`, oldest first. Pass NumPy arrays directly. Relational
+seeds take a mapping keyed by `(t, v)` with the same vertices at each time.
+The earliest key supplies the default start time. Both builders default
+to empty relations. Named relation rows are ordered, replayable sequences.
 
 `len(state)` counts time slices. `state.time` is the newest absolute time.
 Tuple keys use absolute coordinates. Slices use relative positions and
-return nonempty States with unit stride. `state.as_array()` returns a
-read-only Cartesian array. `state.as_mapping()` returns an immutable
-mapping with spacetime keys.
+return nonempty States with unit stride. Use `state[t,]` for a 0D cell.
+States and Episodes are unhashable and reject bare integer indexing,
+iteration and reversal. Iterate over `state.times` or `episode.times`.
+
+Dense and complete mapped boxes share shape `(T, *spatial)`. Non-box
+support gives `(T, len(state.support))`. Public inputs are detached, even
+read-only arrays. Dense `values` and `as_array()` return fresh read-only
+views sharing frozen storage. Mapped boxes materialize an array on demand.
+`as_mapping()` returns an immutable mapping with spacetime keys.
+Episode delegates these operations, coordinate membership and State
+properties to `episode.data`.
 
 ## Execution
 
@@ -95,6 +108,8 @@ Each operation checks for exactly `H` slices, compatible rank and support,
 and Alphabet membership. `step` drops the oldest slice and appends one at
 `state.time + 1`. `evolve` yields the initial window and advances on demand.
 `rollout` records `H + limit` slices. With zero steps, `episode.data is initial`.
+Direct `Episode(program, data)` checks the same rank, support and Alphabet
+requirements and accepts at least `H` slices.
 
 ```python
 from ca import SimpleProgram, neighborhoods, rollout, seeds, spaces
@@ -109,16 +124,18 @@ initial = seeds.dense([2, 3], start_time=-1)
 episode = rollout(program, initial, 2)
 
 H = program.history
-assert H == 2 and episode.to_array().tolist() == [2, 3, 5, 8]
+assert H == 2 and episode.as_array().tolist() == [2, 3, 5, 8]
 assert episode[-H:].start_time == 1
-assert rollout(program, episode[-H:], 1).to_array().tolist() == [5, 8, 13]
+assert rollout(program, episode[-H:], 1).as_array().tolist() == [5, 8, 13]
 ```
 
 `backend="auto"` uses NumPy for dense Cartesian arrays with integer offsets
 and built-in boundary handling. Other inputs use Python. `"numpy"` requires
 eligibility. `"python"` always uses scalar reads and Rules. NumPy gathers
 `(K, *spatial)` reads for `K` offsets. A vectorized Rule returns one array of
-shape `spatial`. Dense `episode.to_array()` returns the stored array directly.
+shape `spatial`. Execution snapshots hook outputs. A timeline widens dtypes
+losslessly within a scalar category. Mixed categories such as integers
+and floats use object storage so resuming preserves cell types.
 
 See [execution](API/EPISODE.md) for backend details, [presets](API/PRESET.md)
 for catalog sources and [API/README.md](API/README.md) for the full index.

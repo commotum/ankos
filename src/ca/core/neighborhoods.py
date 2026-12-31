@@ -17,7 +17,13 @@ def history_depth(neighborhood: object) -> int:
     """Return the number of consecutive slices required for one step."""
 
     if isinstance(neighborhood, tuple):
-        return 1 - min((offset[0] for offset in neighborhood), default=0)
+        oldest = 0
+        for offset in neighborhood:
+            if not isinstance(offset, tuple) or not offset:
+                raise ValueError("Neighborhood offsets must be tuples starting with dt")
+            _validate_dt(offset[0])
+            oldest = min(oldest, offset[0])
+        return 1 - oldest
     if not callable(neighborhood):
         raise TypeError("Neighborhood must be an offset tuple or callable")
     history = getattr(neighborhood, "history", 1)
@@ -47,6 +53,11 @@ class _Relation:
     def __call__(self, source: Coordinate, state: State) -> tuple[Coordinate, ...]:
         if len(source) != 2:
             raise ValueError("relation Neighborhoods require a (t, v) source")
+        return selector.follow_relation(source, self._validated_rows(state))
+
+    def _validated_rows(self, state: State) -> Mapping[object, tuple[object, ...]]:
+        """Check the whole relation once before visiting its sources."""
+
         relation_data = state.relations.get(self.name)
         if not isinstance(relation_data, Mapping):
             raise ValueError(f"State does not supply relation {self.name!r}")
@@ -56,9 +67,17 @@ class _Relation:
             raise ValueError(
                 f"relation {self.name!r} must define every realized address exactly once"
             )
-        if any(v not in vertices for row in relation_data.values() for v in row):
-            raise ValueError(f"relation {self.name!r} targets outside State support")
-        return selector.follow_relation(source, relation_data)
+        for source, row in relation_data.items():
+            if not isinstance(row, tuple):
+                raise TypeError(
+                    f"relation {self.name!r} row for {source!r} must be an "
+                    "ordered replayable sequence of targets"
+                )
+            if any(v not in vertices for v in row):
+                raise ValueError(
+                    f"relation {self.name!r} targets outside State support"
+                )
+        return relation_data
 
 
 def relation(name: str) -> _Relation:
@@ -139,6 +158,7 @@ def resolve(
     """Resolve one definite Neighborhood into ordered spacetime addresses."""
 
     if isinstance(neighborhood, tuple):
+        history_depth(neighborhood)
         return selector.translate(source, neighborhood)
     if not callable(neighborhood):
         raise TypeError("Neighborhood must be an offset tuple or callable")

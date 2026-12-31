@@ -4,12 +4,18 @@
 
 `Episode(program, data)` is a frozen record of a finite run. It stores
 the [SimpleProgram](SIMPLEPROGRAM.md) and one [State](STATES.md) spanning
-the initial history and all new time slices.
+the initial history and all new time slices. Direct construction requires
+at least `program.history` slices, compatible rank and spatial support,
+and Alphabet membership throughout. It does not replay the program.
+Rollouts check the input and new cells once as they run.
 
-`episode.values`, `start_time`, `time`, `shape` and `relations` expose the
-corresponding properties of `episode.data`. `len(episode)` counts time
-slices. A tuple key reads a value at an absolute spacetime coordinate.
-A slice returns a State using positions relative to the timeline.
+`episode.values`, `start_time`, `time`, `times`, `shape`, `is_dense`,
+`support` and `relations` expose the corresponding properties of
+`episode.data`. `len(episode)` counts time slices. Tuple lookup and
+`(t, *spatial) in episode` use absolute spacetime coordinates. A slice
+returns a State using positions relative to the timeline. Use `episode[t,]`
+for a 0D cell and `episode[-1:]` for the last slice. Bare integers, direct
+iteration, reversal and hashing raise `TypeError`. Iterate over `episode.times`.
 
 ## Execution
 
@@ -48,6 +54,7 @@ initial = seeds.dense([2, 3], start_time=-1)
 H = program.history
 episode = rollout(program, initial, limit=3)
 assert len(episode) == H + 3
+assert episode.times == range(-1, 4) and (1,) in episode
 assert episode[:H] == initial
 assert episode[1:H+1] == step(program, initial)
 assert episode[1,] == 5
@@ -88,9 +95,9 @@ a hook, NumPy calls the scalar Rule per cell in box order.
 
 ## Arrays and storage
 
-`episode.to_array()` delegates to `episode.data.as_array()`. Dense episodes
-return their read-only array of shape `(H + limit, *spatial)` in O(1) time.
-Slicing returns a read-only view of the selected times.
+`episode.as_array()` delegates to `episode.data.as_array()`. Dense episodes
+return a fresh read-only view of shape `(H + limit, *spatial)` in O(1) time.
+Dense slices share the underlying buffer. Each view has its own metadata.
 
 ```python
 import numpy as np
@@ -100,16 +107,22 @@ from ca.catalog.automata import elementary_ca
 program = elementary_ca.program(30)
 initial = elementary_ca.centered_seed(7)
 episode = rollout(program, initial, limit=2, backend="numpy")
-array = episode.to_array()
+array = episode.as_array()
 assert array.shape == (3, 7) and not array.flags.writeable
-assert array is episode.values
+assert np.shares_memory(array, episode.values)
 assert np.shares_memory(episode[1:2].values, array[1])
 ```
 
 For a positive limit and one non-object dtype, NumPy fills a single
 C-contiguous buffer. If the dtype changes, execution keeps the completed
-prefix and continues without replaying any step. Stacking uses object
-storage when numeric promotion would lose precision.
+prefix and continues without replaying any step. A timeline widens within
+one scalar category when lossless. Signed and unsigned integers share an
+integer dtype when possible. Combining `int64` with `uint64` requires object
+storage. Floats, complex numbers, Unicode and bytes can each widen within
+their own category. Mixed categories, including booleans with integers or
+integers with floats, use object storage to preserve the types a resumed
+Rule observes.
 
-Mapped episodes materialize an array only for complete Cartesian boxes.
-For labeled graphs use `episode.data.as_mapping()`.
+Mapped Cartesian episodes have the same shape as dense ones and materialize
+an array on request. For labeled graphs use `episode.as_mapping()`, which
+delegates to `episode.data.as_mapping()`.

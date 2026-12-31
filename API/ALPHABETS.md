@@ -31,7 +31,10 @@ assert alphabets.accepts_array(binary, np.array([[0, 1], [1, 0]]))
 
 [SimpleProgram](SIMPLEPROGRAM.md) checks a fixed boundary value at
 construction. [Execution](EPISODE.md) checks every slice of the initial
-history and each new value produced by the Rule.
+history and each new value produced by the Rule. These checks use the
+[canonical cell value](STATES.md) that a scalar Rule will observe. For
+example, a predicate sees a Python `int` for `np.int8(1)` and a tuple for
+a list. Direct `Episode(program, data)` construction checks all stored cells.
 
 ## One selected Alphabet
 

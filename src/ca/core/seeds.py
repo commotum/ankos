@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from types import MappingProxyType
 
 import numpy as np
 
-from .states import Coordinate, State, _cell_array, _is_int, _unwrap
-
-
-_NO_RELATIONS: Mapping[str, object] = MappingProxyType({})
+from .states import Coordinate, State, _NO_RELATIONS, _cell_array, _is_int, _unwrap
 
 
 def dense(
@@ -33,6 +29,11 @@ def dense(
     cells: list[object] = []
 
     def visit(value: object) -> tuple[int, ...]:
+        if isinstance(value, np.ndarray):
+            raise TypeError(
+                "nested ndarray found, pass an ndarray directly or use an object "
+                "array for tuple-valued cells"
+            )
         if isinstance(value, (list, tuple)):
             if not value:
                 raise ValueError("dense State axes must be nonempty")
@@ -49,7 +50,7 @@ def dense(
 
 def relational(
     values: Mapping[Coordinate, object],
-    relations: Mapping[str, object],
+    relations: Mapping[str, object] = _NO_RELATIONS,
     *,
     vertices: Sequence[object] | None = None,
     start_time: int | None = None,

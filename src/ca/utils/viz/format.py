@@ -34,7 +34,9 @@ def encode_bundle(header: dict[str, Any], payload: bytes) -> bytes:
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
-    padded_header_length = align_offset(HEADER_PREFIX_LENGTH + len(header_bytes)) - HEADER_PREFIX_LENGTH
+    padded_header_length = (
+        align_offset(HEADER_PREFIX_LENGTH + len(header_bytes)) - HEADER_PREFIX_LENGTH
+    )
     header_bytes = header_bytes + (b" " * (padded_header_length - len(header_bytes)))
     return MAGIC + struct.pack("<I", padded_header_length) + header_bytes + payload
 

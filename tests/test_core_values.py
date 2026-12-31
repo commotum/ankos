@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pickle
+from dataclasses import FrozenInstanceError, fields
 from types import MappingProxyType
 
 import numpy as np
@@ -94,7 +95,7 @@ def test_state_detaches_mutable_support_values_and_relations() -> None:
     assert pickle.loads(pickle.dumps(state)) == state
 
 
-def test_dense_state_copies_writable_arrays_and_reuses_read_only_views() -> None:
+def test_dense_state_copies_external_arrays_and_shares_internal_views() -> None:
     source = np.array([[1, 0, 1]], dtype=np.uint8)
     state = seeds.dense(source, start_time=4, relations={"labels": ["a", "b"]})
     source[0] = 9
@@ -103,7 +104,7 @@ def test_dense_state_copies_writable_arrays_and_reuses_read_only_views() -> None
     assert state.relations["labels"] == ("a", "b")
     assert state.is_dense
     assert isinstance(state.values, np.ndarray)
-    assert state.as_array() is state.values
+    assert np.shares_memory(state.as_array(), state.values)
     assert state.values.dtype == np.uint8
     assert not state.values.flags.writeable
     assert state[4, 0] == 1
@@ -112,9 +113,122 @@ def test_dense_state_copies_writable_arrays_and_reuses_read_only_views() -> None
         state.values[0] = 9
 
     buffer = np.arange(12).reshape(3, 4).copy()
+    sibling = buffer.view()
     buffer.setflags(write=False)
     view = buffer[1]
-    assert seeds.dense(view).as_array() is view
+    states = State(0, view), seeds.dense(view)
+    sibling[1, 0] = -1
+    for detached in states:
+        assert detached[0,] == 4
+        assert not np.shares_memory(detached.values, buffer)
+
+
+def test_state_fields_repr_and_view_metadata_are_independent() -> None:
+    assert [f.name for f in fields(State)] == [
+        "start_time",
+        "values",
+        "support",
+        "relations",
+    ]
+    dense = seeds.dense(np.arange(320).reshape(10, 32))
+    mapped = State(0, dense.as_mapping())
+    assert repr(dense) == "State(times=range(0, 10), shape=(10, 32), dense=int64)"
+    assert repr(mapped) == "State(times=range(0, 10), shape=(10, 32), mapped)"
+    with pytest.raises(FrozenInstanceError):
+        dense.values = np.empty(1)
+    for state in (dense, dense[:], pickle.loads(pickle.dumps(dense))):
+        original = state.as_array()
+        for view in (state.values, state.as_array(), state[-1:].values):
+            assert view is not original and not view.flags.writeable
+            assert np.shares_memory(original, view)
+            view.shape = (view.size,)
+        assert original.shape == state.shape == state.values.shape == (10, 32)
+        assert state.time == 9 and state[9, 31] == 319
+        assert state == mapped
+
+
+def test_nested_proxies_arrays_and_bytearrays_are_detached_everywhere():
+    data = bytearray(b"abc")
+    nested = np.array([[np.int8(5)]])
+    backing = {"payload": [data, nested, {np.int32(3)}]}
+    proxy = MappingProxyType(backing)
+    array = np.empty(1, dtype=object)
+    array[0] = proxy
+    array.setflags(write=False)
+    dense = State(0, array, relations=MappingProxyType({"tag": proxy}))
+    mapped = State(0, MappingProxyType({(0,): proxy}), relations={"tag": proxy})
+    fixed = Fixed(proxy)
+    backing.clear()
+    nested.fill(0)
+    data.clear()
+    for cell in (dense[0,], mapped[0,], dense.relations["tag"], fixed.value):
+        assert isinstance(cell, MappingProxyType)
+        assert cell["payload"] == (b"abc", ((5,),), frozenset({3}))
+        assert type(cell["payload"][0]) is bytes
+        assert type(cell["payload"][1][0][0]) is int
+    assert pickle.loads(pickle.dumps(fixed)) == fixed
+    assert pickle.loads(pickle.dumps(dense)) == mapped
+
+
+@pytest.mark.parametrize(
+    "scalar, kind",
+    [
+        (np.bool_(True), bool),
+        (np.int8(-1), int),
+        (np.uint64(2**63), int),
+        (np.float32(0.5), float),
+        (np.complex64(1j), complex),
+        (np.longdouble(0.5), float),
+        (np.clongdouble(1j), complex),
+        (np.str_("abc"), str),
+        (np.bytes_(b"abc"), bytes),
+    ],
+)
+def test_scalars_have_the_same_python_type_at_every_ingestion_point(scalar, kind):
+    cells = np.empty(1, dtype=object)
+    cells[0] = scalar
+    state = State(0, cells, relations={"meta": [scalar]})
+    for value in (
+        state.values[0],
+        state[0,],
+        state.relations["meta"][0],
+        seeds.dense([scalar])[0,],
+        seeds.dense(np.array([scalar]))[0,],
+        State(0, {(0,): scalar})[0,],
+        Fixed(scalar).value,
+    ):
+        assert type(value) is kind and value == scalar.item()
+
+
+@pytest.mark.parametrize(
+    "bad, message",
+    [
+        (np.zeros(1, dtype=[("item", object)]), "structured"),
+        (np.zeros(1, dtype="V4"), "void"),
+        (np.ma.array([1], mask=[True]), "MaskedArray"),
+    ],
+)
+def test_unsupported_arrays_are_rejected_even_in_object_cells(bad, message):
+    for build in (seeds.dense, lambda values: State(0, values)):
+        with pytest.raises(TypeError, match=message):
+            build(bad)
+        array = np.empty(1, dtype=object)
+        array[0] = bad
+        with pytest.raises(TypeError, match=message):
+            build(array)
+        if bad.dtype.kind == "V":
+            array[0] = bad[0]
+            with pytest.raises(TypeError, match="void"):
+                build(array)
+
+
+def test_seed_builders_reject_nested_arrays_and_default_to_no_relations():
+    for nested in ([np.arange(2), np.arange(3)], ((np.array(1),),)):
+        with pytest.raises(TypeError, match="ndarray directly.*object array"):
+            seeds.dense(nested)
+    graph = seeds.relational({(-2, "v"): 1})
+    assert graph.relations == {} and isinstance(graph.relations, MappingProxyType)
+    assert graph.start_time == -2
 
 
 def test_object_arrays_freeze_each_cell_without_expanding_tuple_values() -> None:
@@ -194,7 +308,7 @@ def test_dense_state_rejects_negative_out_of_bounds_and_invalid_indices() -> Non
         with pytest.raises(KeyError):
             state[coordinate]
     assert 0 not in state
-    with pytest.raises(KeyError):
+    with pytest.raises(TypeError, match="positional"):
         state[0]  # type: ignore[index]
 
 
@@ -218,10 +332,120 @@ def test_state_equality_and_array_conversion_across_backings() -> None:
     np.testing.assert_array_equal(mapped.as_array(), dense.as_array())
     assert not mapped.as_array().flags.writeable
     pairs = State(0, {(0,): (1, 2), (1,): (3, 4)})
-    assert pairs.as_array().shape == (2,)
+    assert pairs.shape == pairs.as_array().shape == (2,)
     assert pairs.as_array()[1] == (3, 4)
     for state in (dense, mapped, objects, pairs):
         assert pickle.loads(pickle.dumps(state)) == state
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        np.array([np.nan, 0.0], dtype=np.float32),
+        np.array([np.nan, 1], dtype=np.longdouble),
+        np.array([complex(np.nan, 1), complex(2, np.nan)], dtype=np.clongdouble),
+        np.array([complex(np.nan, 1), complex(2, np.nan)], dtype=np.complex128),
+        np.array(["NaT", "2024-01-01"], dtype="datetime64[ns]"),
+        np.array(["NaT", 1], dtype="timedelta64[D]"),
+    ],
+)
+def test_missing_value_equality_across_storage_slices_and_pickle(values):
+    dense = State(-1, values)
+    mapped = State(-1, dense.as_mapping())
+    objects = np.empty(2, dtype=object)
+    objects[0], objects[1] = values
+    states = (
+        dense,
+        dense[:],
+        mapped,
+        State(-1, objects),
+        pickle.loads(pickle.dumps(mapped)),
+    )
+    for a in states:
+        for b in states:
+            assert a == a and a == b and b == a
+            assert a[:1] == b[:1]
+    if values.dtype.kind in "mM":
+        assert dense[:1] != State(-1, {(-1,): None})
+
+
+@pytest.mark.parametrize("imaginary_nan", [True, False])
+def test_complex_nan_does_not_hide_the_other_component(imaginary_nan):
+    def versions(x):
+        number = complex(x, np.nan) if imaginary_nan else complex(np.nan, x)
+        dense = seeds.dense(np.array([number]))
+        return (
+            dense,
+            State(0, dense.as_mapping()),
+            seeds.dense(np.array([number], object)),
+        )
+
+    for a in versions(1):
+        for b in versions(1):
+            assert a == b and b == a
+        for b in versions(2):
+            assert a != b and b != a
+
+
+def test_recursive_nan_equality_in_cells_and_relations():
+    def metadata(x):
+        return {
+            "data": [(float("nan"), {complex(x, np.nan), 4})],
+            "lookup": {float("nan"): (float("nan"),)},
+        }
+
+    state = State(0, {(0,): metadata(1)}, relations=metadata(1))
+    other = State(0, state.as_array(), relations=metadata(1))
+    restored = pickle.loads(pickle.dumps(other))
+    assert state == other == restored == state
+    assert state != State(0, state.values, relations=metadata(2))
+    assert state != State(0, {(0,): metadata(2)}, relations=metadata(1))
+
+    x, y = float("nan"), float("nan")
+    left = State(0, {(0,): {x: 1, y: 2}})
+    right = State(0, {(0,): {y: 1, x: 2}})
+    assert left == pickle.loads(pickle.dumps(left)) == right == left
+
+
+@pytest.mark.parametrize("address", [0.0, False, True, np.int64(0)])
+def test_box_support_requires_python_integer_keys_on_every_slice(address):
+    index = int(address)
+    dense = seeds.dense([[0, 1]])
+    mapped = State(0, dense.as_mapping())
+    keys = (0, address) if index else (address, 1)
+    support = tuple((key,) for key in keys)
+    invalid = State(0, {(0, key): i for i, key in enumerate(keys)})
+    assert invalid != mapped and invalid != dense and dense != invalid
+    with pytest.raises(ValueError, match="Cartesian box"):
+        invalid.as_array()
+    with pytest.raises(ValueError, match="Cartesian box"):
+        validate_state(_program(), invalid)
+    with pytest.raises(ValueError, match="support"):
+        State(0, dense.values, support)
+    with pytest.raises(ValueError, match="support"):
+        State(0, mapped.values, support)
+    with pytest.raises(ValueError, match="support"):
+        State(0, {(0, index): 0, (1, address): 0})
+    for state in (dense, mapped):
+        assert (0, address) not in state
+        with pytest.raises(KeyError):
+            state[0, address]
+        for boundary in (None, Fixed(0), Periodic(), Reflective(), Clamp()):
+            space = spaces.cartesian(("t", "x"), boundary=boundary)
+            with pytest.raises(TypeError, match="integers"):
+                spaces.read(space, state, (0, address))
+            with pytest.raises(KeyError, match="history"):
+                spaces.read(space, state, (1, address))
+            with pytest.raises(ValueError, match="Cartesian box"):
+                spaces.read(space, invalid, (0, index))
+
+
+def test_irregular_support_shape_uses_site_count_and_slices_keep_it():
+    state = State(4, {(t, i, i): i for t in (4, 5) for i in (0, 2, 5)})
+    assert state.shape == (2, 3)
+    assert state[1:].shape == (1, 3)
+    with pytest.raises(ValueError, match="Cartesian box"):
+        state.as_array()
 
 
 def test_read_only_views_with_a_writable_base_are_detached() -> None:
@@ -242,7 +466,7 @@ def test_relative_slices_and_absolute_coordinates_across_backings() -> None:
     )
     mapped = State(-2, dense.as_mapping(), relations=dense.relations)
     assert mapped == dense
-    assert mapped.shape == (3, 6) and mapped.as_array().shape == (3, 2, 3)
+    assert mapped.shape == mapped.as_array().shape == dense.shape == (3, 2, 3)
     assert spaces.box_coordinates(mapped) == spaces.box_coordinates(dense)
     for state in (dense, mapped):
         assert state[-1, 1, 2] == 11

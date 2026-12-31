@@ -29,14 +29,17 @@ spaces.relational(axes=("t", "v"), *, boundary=None) -> Space
 
 `spaces.cartesian` uses `spaces.box_coordinates(state)`. It enumerates
 the zero-based spatial box with the last axis varying fastest. Dense
-dimensions come from `state.values.shape[1:]`. A mapped box must cover
-every spatial point. With no spatial axes the result is `((),)`.
+dimensions come from `state.shape[1:]`. A mapped box must cover every
+spatial point and has the same shape as a dense box. With no spatial
+axes the result is `((),)`.
 
 `spaces.relational` requires two axes. It uses
 `spaces.relation_coordinates(state)` to return `state.support` in order,
 one `(vertex,)` tuple per realized vertex. A custom enumerator must give
-unique spatial tuples and the same support on the whole history and each
-individual time slice.
+unique spatial tuples of rank `space.spatial_ndim` and the same support
+on the whole window and each individual slice. Execution checks this for
+successors as well as the initial window. It visits points in enumeration
+order, preserves the input storage type and stores dense results in box order.
 
 ```python
 from ca import Fixed, Periodic, seeds, spaces
@@ -49,7 +52,7 @@ assert spaces.read(line, row, (4, -1)) == 0
 assert spaces.read(ring, row, (4, -1)) == 1
 
 vertices = spaces.relational()
-state = seeds.relational({(0, "b"): 0, (0, "a"): 1}, {})
+state = seeds.relational({(0, "b"): 0, (0, "a"): 1})
 assert vertices.coordinates(state) == (("b",), ("a",))
 ```
 
@@ -66,6 +69,11 @@ Import `Boundary` from `ca.core` or `ca.core.spaces`. The alias is
 | `Reflective(normalize=box_reflect)` | `spaces.reflective()` | Mirror across the edge cell without repeating it. |
 | `Clamp(normalize=box_clamp)` | `spaces.clamp()` | Repeat the nearest edge cell. |
 | `None` | Default for both Space constructors | Raise `KeyError`. |
+
+`Fixed` snapshots and freezes its value using the [State cell rules](STATES.md).
+For example, `Fixed(np.int8(127)).value` is the Python integer `127`.
+NumPy gathers mixed categories into object arrays so that an exterior
+`0.5` leaves interior integers intact.
 
 The box normalizers apply independently along each spatial axis, including
 at corners. They require integer components, excluding booleans. An axis
@@ -99,6 +107,11 @@ tuple of rank `space.ndim`. It checks integer time first. A time outside
 `state.times` raises `KeyError` under every boundary law. A wrong rank,
 invalid time type, missing value at a realized point or failed spatial
 normalization raises `ValueError`.
+
+After the time check, Cartesian reads require Python `int` spatial
+components on both dense and mapped States. Floats, booleans and NumPy
+integers raise `TypeError` before lookup or boundary handling, even for
+`Fixed` and `None`.
 
 [Neighborhood](NEIGHBORHOODS.md) selects the addresses. Space resolves the
 reads. [Rule](RULES.md) receives the values in the selected order.

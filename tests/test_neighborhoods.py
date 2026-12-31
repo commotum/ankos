@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ca import SimpleProgram, State, neighborhoods, seeds, selector, spaces
+from ca import SimpleProgram, State, neighborhoods, rollout, seeds, selector, spaces
 
 
 def _relational_state(adjacency: dict[str, list[str]]) -> State:
@@ -79,6 +79,11 @@ def test_relative_times_must_be_nonpositive_integers(invalid):
         neighborhoods.lags(0, invalid)
     with pytest.raises(ValueError, match="dt"):
         SimpleProgram(spaces.cartesian(("t",)), (0, 1), ((invalid,),), sum)
+    offsets = ((-1, 0), (invalid, 0))
+    with pytest.raises(ValueError, match="dt"):
+        neighborhoods.history_depth(offsets)
+    with pytest.raises(ValueError, match="dt"):
+        neighborhoods.resolve(offsets, (1, 0), seeds.dense([[0], [1]]))
 
 
 @pytest.mark.parametrize("invalid", [-1, True, False, 1.0])
@@ -126,3 +131,35 @@ def test_relation_neighborhood_rejects_targets_outside_realized_support() -> Non
     for vertex in ("a", "b"):
         with pytest.raises(ValueError, match="outside State support"):
             neighborhoods.resolve(edge, (7, vertex), state)
+
+
+@pytest.mark.parametrize(
+    "row", [{"c"}, frozenset({"c"}), {"c": 1}, None, iter(["c"]), (v for v in "bc")]
+)
+def test_relation_neighborhood_requires_ordered_replayable_rows(row):
+    state = _relational_state({"a": ["b"], "b": row, "c": ["a"]})
+    for _ in range(2):
+        with pytest.raises(TypeError, match="row.*ordered replayable sequence"):
+            neighborhoods.resolve(neighborhoods.relation("edge"), (7, "a"), state)
+
+
+def test_relation_validation_is_once_per_step_and_preserves_duplicates(monkeypatch):
+    size = 32
+    edges = {i: [i, (i + 1) % size, i] for i in range(size)}
+    edges[0] = range(3)
+    state = seeds.relational({(0, i): i for i in edges}, {"edge": edges})
+    edge = neighborhoods.relation("edge")
+    assert state.relations["edge"][0] == (0, 1, 2)
+    assert edge((0, 1), state) == ((0, 1), (0, 2), (0, 1))
+    checked = []
+    validate = type(edge)._validated_rows
+
+    def record(self, window):
+        checked.append(window.time)
+        return validate(self, window)
+
+    monkeypatch.setattr(type(edge), "_validated_rows", record)
+    program = SimpleProgram(spaces.relational(), range(size), edge, max)
+    episode = rollout(program, state, 3)
+    assert checked == [0, 1, 2]
+    assert episode[1, 0] == 2 and episode[1, 1] == 2

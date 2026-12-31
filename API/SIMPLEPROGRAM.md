@@ -29,8 +29,8 @@ short = rollout(program, seeds.dense([[1, 0, 0]]), limit=2)
 long = rollout(program, seeds.dense([[1, 0, 0, 0, 0]]), limit=2)
 assert program.history == 1
 assert short.program is long.program is program
-assert short.to_array().shape == (3, 3)
-assert long.to_array().shape == (3, 5)
+assert short.as_array().shape == (3, 3)
+assert long.as_array().shape == (3, 5)
 ```
 
 ## Initialization and compatibility
@@ -41,8 +41,8 @@ law selects a different Space and therefore a different program.
 
 Construction requires a Space, a tuple or callable Neighborhood and a
 callable Rule. Each offset must be a tuple of rank `space.ndim`, beginning
-with a nonpositive integer `dt`. A `Fixed` boundary value must belong to the
-Alphabet.
+with a nonpositive integer `dt`. A `Fixed` boundary freezes its value before
+the program checks it against the Alphabet.
 
 `program.history` gives the exact number of slices needed for one step.
 It equals `neighborhoods.history_depth(program.neighborhood)`. The deepest
@@ -51,4 +51,6 @@ integer `.history` and otherwise requires one slice.
 
 [Execution](EPISODE.md) checks length, rank, support and Alphabet membership.
 Callable Neighborhoods must return full spacetime addresses within the
-window. Each Rule output must belong to the Alphabet.
+window. Each frozen Rule output must belong to the Alphabet. Direct
+Episode construction accepts a compatible timeline of at least
+`program.history` slices. To step again, pass `episode[-program.history:]`.

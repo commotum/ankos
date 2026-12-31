@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import product
 
-from .states import Coordinate, State, _is_int, _spatial_box_shape
+from .states import Coordinate, State, _freeze, _is_int, _spatial_box_shape, _unfreeze
 
 
 def box_coordinates(state: State) -> tuple[tuple[int, ...], ...]:
@@ -60,6 +60,12 @@ class Fixed:
     """One constant value for every exterior read."""
 
     value: object
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "value", _freeze(self.value))
+
+    def __reduce__(self) -> tuple[type[Fixed], tuple[object]]:
+        return Fixed, (_unfreeze(self.value),)
 
 
 @dataclass(frozen=True)
@@ -202,11 +208,16 @@ def read(space: Space, state: State, coordinate: Coordinate) -> object:
         raise ValueError("read time must be an integer")
     if t < state.start_time or t > state.time:
         raise KeyError(f"time {t!r} is outside State history")
+    spatial = coordinate[1:]
+    if space.coordinates is box_coordinates:
+        if not all(map(_is_int, spatial)):
+            raise TypeError("box addresses must contain integers")
+        if len(_spatial_box_shape(state)) != space.spatial_ndim:
+            raise ValueError("State rank does not match Space axes")
     if coordinate in state:
         return state[coordinate]
 
-    spatial = coordinate[1:]
-    if space.coordinates is not box_coordinates or not state.is_dense:
+    if space.coordinates is not box_coordinates:
         if spatial in set(space.coordinates(state)):
             raise ValueError("State is incomplete at a realized coordinate")
 

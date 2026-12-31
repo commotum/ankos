@@ -31,9 +31,13 @@ def translate(
         if not isinstance(offset, tuple) or len(offset) != len(source):
             raise ValueError("each offset must match the source coordinate rank")
         try:
-            selected.append(tuple(value + delta for value, delta in zip(source, offset)))
+            selected.append(
+                tuple(value + delta for value, delta in zip(source, offset))
+            )
         except TypeError as error:
-            raise TypeError("translation requires additive coordinate components") from error
+            raise TypeError(
+                "translation requires additive coordinate components"
+            ) from error
     return tuple(selected)
 
 

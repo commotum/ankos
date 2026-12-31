@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pickle
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from itertools import islice
 from types import MappingProxyType
 
@@ -66,7 +66,7 @@ def test_cartesian_rollout_constructs_complete_immutable_slices() -> None:
     assert episode[:1] == initial
     assert episode.shape == (3, 3)
     assert episode.start_time == 0 and episode.time == 2
-    assert episode.values is episode.data.values
+    assert np.shares_memory(episode.values, episode.data.values)
     assert episode.relations == initial.relations
     assert episode.data.is_dense
     assert tuple(episode[:1].as_mapping().items()) == (
@@ -81,10 +81,10 @@ def test_cartesian_rollout_constructs_complete_immutable_slices() -> None:
         episode[1:1]
     with pytest.raises(ValueError, match="step"):
         episode[::-1]
-    with pytest.raises(KeyError):
+    with pytest.raises(TypeError, match="positional"):
         episode[0]
 
-    array = episode.to_array()
+    array = episode.as_array()
     assert array.shape == (3, 3)
     assert array.dtype == np.int64
     np.testing.assert_array_equal(array, [[1, 0, 0], [1, 1, 0], [1, 1, 1]])
@@ -248,7 +248,7 @@ def test_relational_rollout_preserves_ordered_adjacency_and_can_resume() -> None
     resumed = rollout(restored.program, restored[-1:], limit=2)
     assert resumed.data == rollout(program, initial, 3)[1:]
     with pytest.raises(ValueError):
-        episode.to_array()
+        episode.as_array()
 
 
 def test_scalar_cartesian_states_have_one_empty_spatial_coordinate() -> None:
@@ -271,8 +271,8 @@ def test_scalar_cartesian_states_have_one_empty_spatial_coordinate() -> None:
     assert mapped.as_array().shape == (1,)
     for state in (initial, mapped):
         episode = rollout(program, state, 3)
-        assert episode.to_array().shape == (4,)
-        assert episode.to_array().tolist() == [1, 0, 1, 0]
+        assert episode.as_array().shape == (4,)
+        assert episode.as_array().tolist() == [1, 0, 1, 0]
         assert episode[-1:].is_dense == state.is_dense
 
 
@@ -286,22 +286,32 @@ def test_multidimensional_step_keeps_box_order_and_spatial_axes() -> None:
     initial = seeds.dense([[[0, 1, 2], [3, 4, 5]]], start_time=-1)
     episode = rollout(program, initial, 1)
 
-    assert episode.to_array().shape == (2, 2, 3)
+    assert episode.as_array().shape == (2, 2, 3)
     assert episode[1:].time == 0
-    assert episode.to_array()[1].tolist() == [[4, 5, 3], [1, 2, 0]]
+    assert episode.as_array()[1].tolist() == [[4, 5, 3], [1, 2, 0]]
     mapped = State(-1, initial.as_mapping())
     successor = step(program, mapped)
     assert not successor.is_dense
     assert successor == episode[1:]
 
 
-def test_custom_support_is_validated_and_uses_mapping_successors() -> None:
+def test_custom_support_preserves_dense_storage_and_coordinate_order() -> None:
     state = seeds.dense([[1, 0]])
     custom = Space(("t", "x"), None, lambda current: ((1,), (0,)))
-    program = SimpleProgram(custom, (0, 1), neighborhoods.current, _left_value)
+    seen = []
+
+    def observe(values):
+        seen.append(values[0])
+        return values[0]
+
+    program = SimpleProgram(custom, (0, 1), neighborhoods.current, observe)
     successor = step(program, state)
-    assert not successor.is_dense
-    assert tuple(successor.as_mapping().items()) == (((1, 1), 0), ((1, 0), 1))
+    assert seen == [0, 1]
+    assert successor.is_dense
+    assert successor.as_mapping() == {(1, 1): 0, (1, 0): 1}
+    assert rollout(program, state, 3).is_dense
+    mapped = State(0, state.as_mapping())
+    assert not rollout(program, mapped, 3).is_dense
 
     duplicate = Space(("t", "x"), None, lambda current: ((0,), (0,)))
     wrong_rank = Space(("t", "x"), None, lambda current: ((0, 0),))
@@ -354,7 +364,7 @@ def test_dense_successors_never_truncate_wider_rule_outputs() -> None:
     for dtype, output, expected_dtype in (
         (np.uint8, 256, np.int64),
         (np.int64, 0.5, object),
-        (np.float32, 0.1, object),
+        (np.float32, 0.1, np.float64),
     ):
         program = SimpleProgram(
             space=spaces.cartesian(("t", "x")),
@@ -423,6 +433,144 @@ def test_episode_requires_a_program_and_a_state() -> None:
         Episode(None, initial)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="State"):
         Episode(program, (initial,))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+def test_episode_and_state_index_coordinates_without_a_sequence_protocol(mapped):
+    program = SimpleProgram(spaces.cartesian(("t",)), (0, 1), ((0,),), _left_value)
+    state = seeds.dense([1, 0, 1], start_time=-1, relations={"label": ["x"]})
+    if mapped:
+        state = State(-1, state.as_mapping(), relations=state.relations)
+    episode = Episode(program, state)
+    assert episode.data is state
+    for value in (state, episode):
+        assert not isinstance(value, Hashable)
+        assert value.times == range(-1, 2)
+        assert value.start_time == -1 and value.time == 1
+        assert value.is_dense is not mapped
+        assert value.shape == (3,) and len(value) == 3
+        assert value.support == (((),) if mapped else None)
+        assert value.relations is state.relations
+        assert (-1,) in value and (2,) not in value and 0 not in value
+        assert value[-1,] == 1 and value[-1:] == state[2:]
+        assert value.as_mapping() == state.as_mapping()
+        assert value.as_array().tolist() == [1, 0, 1]
+        for operation in (iter, reversed):
+            with pytest.raises(TypeError):
+                operation(value)
+        for index in (0, -1, True, False):
+            with pytest.raises(TypeError, match=r"state\[t,\].*state\[-1:\]"):
+                value[index]
+
+
+def test_direct_episode_validates_minimum_history_rank_support_and_all_cells():
+    program = _binary_line(boundary=None, neighborhood=((-1, 0),), rule=_left_value)
+    with pytest.raises(ValueError, match="at least 2"):
+        Episode(program, seeds.dense([[0]]))
+    for state in (seeds.dense([1, 0]), State(0, {(0,): 1, (1,): 0})):
+        with pytest.raises(ValueError, match="rank"):
+            Episode(program, state)
+    with pytest.raises(ValueError, match="Cartesian box"):
+        Episode(program, State(0, {(0, 2): 1, (1, 2): 0}))
+    for cells in ([[1], [0], [2]], [[2], [0], [1]]):
+        dense = seeds.dense(cells)
+        for state in (dense, State(0, dense.as_mapping())):
+            with pytest.raises(ValueError, match="outside Alphabet"):
+                Episode(program, state)
+    data = seeds.dense([[1], [0], [1]])
+    assert Episode(program, data).data is data
+    with pytest.raises(ValueError, match="exactly 2"):
+        validate_state(program, data)
+
+
+@pytest.mark.parametrize("backend", ["python", "numpy"])
+@pytest.mark.parametrize("limit", [0, 3])
+def test_rollout_validates_the_alphabet_once_per_retained_cell(backend, limit):
+    seen = []
+
+    def admits(cell):
+        seen.append(cell)
+        return type(cell) is int
+
+    program = SimpleProgram(
+        spaces.cartesian(("t", "x")),
+        admits,
+        ((0, 0), (-1, 0)),
+        Rule("add", sum, vectorized=lambda neighbors: neighbors.sum(axis=0)),
+    )
+    episode = rollout(program, seeds.dense([[1, 2], [3, 4]]), limit, backend=backend)
+    assert seen == episode.as_array().ravel().tolist()
+    assert len(seen) == 2 * (limit + 2)
+
+
+@pytest.mark.parametrize("backend", ["python", "numpy"])
+def test_scalar_outputs_are_frozen_before_validation_and_the_next_call(backend):
+    scratch = []
+
+    def change(observed):
+        assert type(observed[0]) is int
+        scratch[:] = [np.int8(observed[0])]
+        return scratch
+
+    def accepts(value):
+        return type(value) is int or (type(value) is tuple and type(value[0]) is int)
+
+    program = SimpleProgram(spaces.cartesian(("t", "x")), accepts, ((0, 0),), change)
+    state = seeds.dense([[1, 2, 3]])
+    result = step(program, state, backend=backend)
+    scratch.clear()
+    assert result.as_array().tolist() == [[(1,), (2,), (3,)]]
+    if backend == "python":
+        assert step(program, State(0, state.as_mapping())) == result
+
+    # Accepting a mutable list alone cannot admit a tuple in the next window.
+    invalid = SimpleProgram(
+        program.space, lambda x: isinstance(x, (int, list)), ((0, 0),), change
+    )
+    with pytest.raises(ValueError, match="Rule output.*outside Alphabet"):
+        step(invalid, state, backend=backend)
+
+
+@pytest.mark.parametrize("backend", ["python", "numpy"])
+def test_fixed_and_scalar_rule_numpy_integers_have_python_arithmetic(backend):
+    boundary = Fixed(np.int8(127))
+    program = SimpleProgram(
+        spaces.cartesian(("t", "x"), boundary=boundary),
+        lambda value: type(value) is int,
+        ((0, -1),),
+        lambda observed: np.int16(observed[0] + 1),
+    )
+    initial = seeds.dense(np.array([[1, 2]], dtype=np.int8))
+    result = step(program, initial, backend=backend)
+    assert result.as_array().tolist() == [[128, 2]]
+    assert type(result[1, 0]) is int
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+@pytest.mark.parametrize(
+    "bad, message",
+    [(((0,), (0,)), "duplicate"), (((0, 1),), "axes"), (((1,),), "support")],
+)
+def test_custom_space_validates_successor_windows_and_slices(mapped, bad, message):
+    dense = seeds.dense([[0, 1], [1, 0]])
+    initial = State(0, dense.as_mapping()) if mapped else dense
+    for length in (1, 2):
+
+        def coordinates(state):
+            assert state.is_dense == initial.is_dense
+            return bad if state.time == 2 and len(state) == length else ((1,), (0,))
+
+        program = SimpleProgram(
+            Space(("t", "x"), None, coordinates), (0, 1), ((-1, 0),), _left_value
+        )
+        with pytest.raises(ValueError, match=message):
+            step(program, initial)
+        with pytest.raises(ValueError, match=message):
+            rollout(program, initial, 1)
+        stream = evolve(program, initial)
+        assert next(stream) is initial
+        with pytest.raises(ValueError, match=message):
+            next(stream)
 
 
 def test_custom_space_must_agree_with_every_slice_of_the_window() -> None:

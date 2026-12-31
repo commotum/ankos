@@ -4,7 +4,10 @@
 
 A Rule maps one ordered tuple of observed values to one successor value.
 [Neighborhood](NEIGHBORHOODS.md) determines the order. The output must
-belong to the program's [Alphabet](ALPHABETS.md).
+belong to the program's [Alphabet](ALPHABETS.md). Execution immediately
+converts NumPy scalars and freezes ordinary containers using the
+[State cell rules](STATES.md), then checks the result against the Alphabet.
+A scalar Rule may reuse a mutable result between calls.
 
 A [SimpleProgram](SIMPLEPROGRAM.md) accepts a plain callable or a frozen,
 named `Rule`.
@@ -43,7 +46,14 @@ the history window.
 The hook must return an `np.ndarray` of shape `spatial` with the same cell
 results as the scalar function. For a system with no spatial axes,
 `neighbors.shape == (K,)` and the result has shape `()`. Widen narrow
-integers before arithmetic that could overflow.
+integers before arithmetic that could overflow. Object arrays preserve
+distinct scalar categories, including integer cells next to a float
+boundary. Write hooks that handle the categories the program admits.
+
+Execution snapshots hook results before keeping them. It can copy a
+native result directly into an owned rollout buffer. For object arrays
+it freezes every cell before checking the Alphabet. Masked arrays,
+structured dtypes and void dtypes raise `TypeError`.
 
 ```python
 import numpy as np
@@ -68,6 +78,11 @@ assert step(program, initial, backend="python")[1,] == 86
 
 Without a hook, NumPy gathers the reads and calls the scalar Rule per cell.
 The Python backend always uses the scalar Rule.
+
+Scalar execution widens narrow floating-point storage to `float64` or
+`complex128` when necessary to represent a Python result exactly. It checks
+the two complex components separately, even when one is NaN. See
+[timeline storage](EPISODE.md) for changes across steps.
 
 ## Lookup tables
 

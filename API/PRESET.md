@@ -55,7 +55,7 @@ episodes = [
     for initial in elementary_ca.centered_seeds((7, 11))
 ]
 assert len(episodes) == 12
-assert episodes[0].to_array().shape == (9, 7)
+assert episodes[0].as_array().shape == (9, 7)
 ```
 
 This sweep runs three Rules under two boundary laws at two widths. Only

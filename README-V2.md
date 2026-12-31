@@ -27,8 +27,8 @@ episode = rollout(program, initial, limit=2)
 assert initial.shape == (1, 7)
 assert episode.program is program
 assert episode[:1] == initial
-assert episode[1, 2] == 1
-assert episode.to_array().tolist() == [
+assert (1, 2) in episode and episode[1, 2] == 1
+assert episode.as_array().tolist() == [
     [0, 0, 0, 1, 0, 0, 0],
     [0, 0, 1, 1, 1, 0, 0],
     [0, 1, 1, 0, 0, 1, 0],
@@ -39,6 +39,10 @@ assert episode.to_array().tolist() == [
 whole timeline. The first axis is time. Tuple keys such as `episode[1, 2]`
 identify a cell by its absolute time and spatial position. A slice such as
 `episode[:1]` selects a block by position and returns a State.
+Use `episode[t,]` for a cell with no spatial axes. Iterate over
+`episode.times`. State and Episode reject bare integer indexing, iteration
+and reversal. Direct Episode construction checks that the timeline has at
+least one complete history window, matching support, rank and valid cells.
 
 ## Define a program
 
@@ -83,6 +87,9 @@ Boundaries apply only to space. `Fixed(value)` supplies a constant,
 `Periodic()` wraps, `Reflective()` mirrors across the edge and `Clamp()`
 repeats the edge cell. The default boundary for `spaces.cartesian` and
 `spaces.relational` is `None`, which raises `KeyError` on exterior reads.
+Cartesian addresses require Python `int` components, excluding booleans.
+Fixed values and Rule outputs use the same [cell conversions](API/STATES.md)
+as seeds before the program checks Alphabet membership.
 
 ## Advance and resume a history
 
@@ -110,10 +117,11 @@ assert next(stream).values.tolist() == [5, 8]
 
 episode = rollout(program, initial, limit=2)
 assert len(episode) == program.history + 2
-assert episode.data.times == range(-1, 3)
+assert episode.times == range(-1, 3)
 assert episode[-1,] == 2
 resumed = rollout(program, episode[-2:], limit=1)
-assert resumed.to_array().tolist() == [5, 8, 13]
+assert resumed.as_array().tolist() == [5, 8, 13]
+assert resumed.data == rollout(program, initial, limit=3)[2:]
 ```
 
 `step` slides the window by one time slice. `evolve` yields successive
@@ -122,8 +130,10 @@ slice once. To continue any run, use `episode[-program.history:]`.
 
 ## Use a graph
 
-`seeds.relational` takes values keyed by `(t, vertex)` and named relations.
-Every time has the same vertices. Here each vertex copies its neighbor.
+`seeds.relational` takes values keyed by `(t, vertex)`. Named relations
+default to an empty mapping. Each relation row is an ordered, replayable
+sequence. Every time has the same vertices. Here each vertex copies its
+neighbor.
 
 ```python
 from ca import SimpleProgram, neighborhoods, seeds, spaces, step
@@ -144,6 +154,10 @@ assert step(program, initial).as_mapping() == {(5, "a"): 0, (5, "b"): 1}
 A callable Neighborhood receives `(source, state)` with the full spacetime
 source. Set its `.history` to read earlier times.
 
+Dense and mapped Cartesian boxes have shape `(T, *spatial)`. Other
+supports have shape `(T, len(support))`. Use `episode.as_mapping()` to
+read a graph timeline by spacetime key.
+
 ## Execution backends
 
 `step`, `evolve` and `rollout` accept a keyword-only `backend`.
@@ -157,8 +171,13 @@ source. Set its `.history` to read earlier times.
 NumPy gathers all reads in offset order. It uses a Rule's vectorized hook
 when available and otherwise calls the scalar Rule per cell.
 `rules.lookup_table` and `elementary_ca.rule` provide both forms.
-Dense `episode.to_array()` returns the stored read-only array directly.
-Time slices share its storage.
+
+State snapshots external arrays, including read-only views. Execution
+also snapshots vectorized results. Dense `values`, `as_array()` and time
+slices share frozen storage through fresh read-only views. A timeline
+widens numeric storage losslessly within a scalar category. Mixing
+categories such as integers and floats uses object storage so resumed
+programs observe the original cell types.
 
 ## Documentation
 

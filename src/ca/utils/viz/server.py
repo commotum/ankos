@@ -8,7 +8,9 @@ import socketserver
 from pathlib import Path
 
 
-def serve(bundle_path: str | Path | None = None, port: int = 0, host: str = "127.0.0.1") -> None:
+def serve(
+    bundle_path: str | Path | None = None, port: int = 0, host: str = "127.0.0.1"
+) -> None:
     """Serve the static viewer directory on localhost until interrupted."""
 
     static_dir = Path(__file__).with_name("static")
@@ -24,7 +26,10 @@ def serve(bundle_path: str | Path | None = None, port: int = 0, host: str = "127
             super().__init__(*args, directory=str(static_dir), **kwargs)
 
         def do_GET(self) -> None:
-            if self.path.split("?", 1)[0] == "/bundle.ankos" and resolved_bundle is not None:
+            if (
+                self.path.split("?", 1)[0] == "/bundle.ankos"
+                and resolved_bundle is not None
+            ):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(resolved_bundle.stat().st_size))

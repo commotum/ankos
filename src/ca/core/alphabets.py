@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .states import _unwrap
+
 
 def accepts(alphabet: object, value: object) -> bool:
     """Return whether a membership container or predicate admits one value."""
@@ -13,7 +15,9 @@ def accepts(alphabet: object, value: object) -> bool:
     try:
         return value in alphabet  # type: ignore[operator]
     except TypeError as error:
-        raise TypeError("Alphabet must be a membership container or callable") from error
+        raise TypeError(
+            "Alphabet must be a membership container or callable"
+        ) from error
 
 
 def accepts_array(alphabet: object, array: np.ndarray) -> bool:
@@ -37,10 +41,7 @@ def accepts_array(alphabet: object, array: np.ndarray) -> bool:
                 choices = np.asarray(symbols, dtype=object)
             return bool(np.isin(array, choices).all())
 
-    return all(
-        accepts(alphabet, value.item() if isinstance(value, np.generic) else value)
-        for value in array.flat
-    )
+    return all(accepts(alphabet, _unwrap(value)) for value in array.flat)
 
 
 __all__ = ["accepts", "accepts_array"]

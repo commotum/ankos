@@ -48,7 +48,7 @@ def test_rule_30_rollout_and_seed_width_remain_independent() -> None:
     assert _row(episode[:1], 7) == (0, 0, 0, 1, 0, 0, 0)
     assert _row(episode[1:2], 7) == (0, 0, 1, 1, 1, 0, 0)
     assert _row(episode[2:3], 7) == (0, 1, 1, 0, 0, 1, 0)
-    assert rollout(program, wider, 2).to_array().shape == (3, 9)
+    assert rollout(program, wider, 2).as_array().shape == (3, 9)
 
     restored = pickle.loads(pickle.dumps(episode))
     assert restored == episode
@@ -66,7 +66,7 @@ def test_rollout_can_resume_at_any_intermediate_state() -> None:
         assert resumed[:1] == state
         assert resumed.data == episode[index : index + 3]
         np.testing.assert_array_equal(
-            resumed.to_array(), episode.to_array()[index : index + 3]
+            resumed.as_array(), episode.as_array()[index : index + 3]
         )
 
 

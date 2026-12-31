@@ -15,7 +15,8 @@ receives values in address order, including duplicates.
 
 Each offset has `space.ndim` components. Its first component `dt` is an
 integer at most zero, excluding booleans. Adding `dt=0` reads the newest
-time, and `dt=-1` reads the previous time.
+time, and `dt=-1` reads the previous time. Both `history_depth` and
+`resolve` check every `dt` even when called outside a SimpleProgram.
 
 ```python
 from ca import neighborhoods, seeds
@@ -71,8 +72,13 @@ range from `state.start_time` through `source[0]`.
 `neighborhoods.relation(name)` follows an ordered relation from `(t, v)`
 at the same time. The name is a nonempty string. The mapping in
 `state.relations` must define every realized vertex exactly once and all
-targets must be realized vertices. `neighborhoods.adjacent` selects the
-relation named `"adjacent"` and has history one.
+targets must be realized vertices. Each row must be an ordered, replayable
+sequence of targets. State freezes rows such as lists and ranges to tuples
+and preserves duplicates. Use an empty tuple for a vertex with no targets.
+Sets, frozensets, mappings, `None` and one-shot iterators raise `TypeError`
+when the relation is used. A step validates the full relation once, then
+reads each row in order. `neighborhoods.adjacent` selects the relation
+named `"adjacent"` and has history one.
 
 ```python
 from ca import neighborhoods, seeds, selector

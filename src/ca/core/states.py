@@ -31,9 +31,25 @@ def _unwrap(value: object) -> object:
     if isinstance(value, np.void):
         raise TypeError("structured and void cells are unsupported")
     # item() would turn NaT into None and nanosecond timestamps into integers.
-    if isinstance(value, np.generic) and value.dtype.kind not in "mM":
-        return value.item()
-    return value
+    if not isinstance(value, np.generic) or value.dtype.kind in "mM":
+        return value
+    scalar = value.item()
+    # NumPy keeps extended precision when item() has no Python equivalent.
+    if isinstance(scalar, (np.longdouble, np.clongdouble)):
+        native = complex(scalar) if value.dtype.kind == "c" else float(scalar)
+        if _native_equal(np.asarray(scalar), np.asarray(native)):
+            return native
+    return scalar
+
+
+def _for_object_storage(array: np.ndarray) -> np.ndarray:
+    """Handle dtypes whose implicit object cast disagrees with scalar reads."""
+
+    if array.dtype.kind in "mM" or array.dtype.type in (np.longdouble, np.clongdouble):
+        return np.fromiter(map(_unwrap, array.flat), object, array.size).reshape(
+            array.shape
+        )
+    return array
 
 
 def _freeze(value: object) -> object:
@@ -158,13 +174,9 @@ def _stack_arrays(frames: Sequence[np.ndarray]) -> np.ndarray:
     """Pack spatial frames in order into a read-only spacetime block."""
 
     dtype = _stack_dtype(frames)
+    if dtype.kind == "O":
+        frames = [_for_object_storage(frame) for frame in frames]
     array = np.stack(frames, dtype=dtype)
-    if dtype == object:
-        # NumPy's implicit datetime-to-object conversion loses NaT and units.
-        for i, frame in enumerate(frames):
-            if frame.dtype.kind in "mM":
-                for index, item in enumerate(frame.flat):
-                    array[i, ...].flat[index] = item
     array.setflags(write=False)
     return array
 
@@ -195,12 +207,13 @@ def _mapping_support(
 
     if not values:
         raise ValueError("a State must contain at least one coordinate")
+
     # Python considers (0,), (False,) and (0.0,) interchangeable dictionary
     # keys. They cannot stand in for one another across Cartesian slices.
     def address(point: Coordinate) -> tuple[Coordinate, tuple[bool, ...]]:
         return point, tuple(map(_is_int, point))
 
-    slices: dict[int, set] = {}
+    slices: dict[int, set[tuple[Coordinate, tuple[bool, ...]]]] = {}
     rank = None
     for key in values:
         if not isinstance(key, tuple) or not key:
@@ -240,8 +253,18 @@ def _mapped_box_shape(support: tuple[Coordinate, ...]) -> tuple[int, ...] | None
 
 def _spatial_box_shape(state: State) -> tuple[int, ...]:
     if state._box_shape is None:
-        raise ValueError("State must cover the complete Cartesian box of integer points")
+        raise ValueError(
+            "State must cover the complete Cartesian box of integer points"
+        )
     return state._box_shape
+
+
+def _has_missing_key_part(key: object) -> bool:
+    """NaN and NaT need value comparison even when nested in hashable keys."""
+
+    if isinstance(key, (tuple, frozenset)):
+        return any(map(_has_missing_key_part, key))
+    return key != key
 
 
 def _value_equal(left: object, right: object) -> bool:
@@ -264,22 +287,37 @@ def _value_equal(left: object, right: object) -> bool:
     if isinstance(left, Mapping) and isinstance(right, Mapping):
         if len(left) != len(right):
             return False
-        if left.keys() == right.keys():
-            return all(_value_equal(v, right[k]) for k, v in left.items())
-        # NaN keys can be equal here even when a dictionary lookup misses.
-        left, right = left.items(), right.items()
-    elif not (isinstance(left, frozenset) and isinstance(right, frozenset)):
+        # Look up ordinary keys directly. Distinct NaN keys need matching
+        # by both key and value, including when the same NaNs were reordered.
+        unmatched = []
+        for key, value in left.items():
+            if _has_missing_key_part(key):
+                unmatched.append((key, value))
+            elif key not in right or not _value_equal(value, right[key]):
+                return False
+        if not unmatched:
+            return True
+        left = unmatched
+        right = [(k, v) for k, v in right.items() if _has_missing_key_part(k)]
+    elif isinstance(left, frozenset) and isinstance(right, frozenset):
+        if left == right:
+            return True
+    else:
         temporal = (np.datetime64, np.timedelta64)
         if isinstance(left, temporal) or isinstance(right, temporal):
             return type(left) is type(right) and bool(
                 left == right or (np.isnat(left) and np.isnat(right))
             )
-        if isinstance(left, complex) and isinstance(right, complex):
+        if isinstance(left, (complex, np.complexfloating)) and isinstance(
+            right, (complex, np.complexfloating)
+        ):
             return _value_equal(left.real, right.real) and _value_equal(
                 left.imag, right.imag
             )
-        if isinstance(left, float) and isinstance(right, float):
-            return left == right or (isnan(left) and isnan(right))
+        if isinstance(left, (float, np.floating)) and isinstance(
+            right, (float, np.floating)
+        ):
+            return bool(left == right or (isnan(left) and isnan(right)))
         return bool(left == right)
 
     # Match each unordered item once, even for distinct NaNs in the same set.
@@ -294,53 +332,112 @@ def _value_equal(left: object, right: object) -> bool:
     return not remaining
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, init=False)
 class State:
     """A nonempty block of consecutive times with stable spatial support."""
 
+    __slots__ = (
+        "start_time",
+        "_values",
+        "support",
+        "relations",
+        "_box_shape",
+        "_shape",
+    )
+
     start_time: int
     values: np.ndarray | Mapping[Coordinate, object]
-    support: tuple[Coordinate, ...] | None = None
-    relations: Mapping[str, object] = field(default_factory=dict)
+    support: tuple[Coordinate, ...] | None
+    relations: Mapping[str, object]
 
     __hash__ = None  # type: ignore[assignment]
+    __iter__ = None
+    __reversed__ = None
 
-    def __post_init__(self) -> None:
-        if not _is_int(self.start_time):
+    def __init__(
+        self,
+        start_time: int,
+        values: np.ndarray | Mapping[Coordinate, object],
+        support: tuple[Coordinate, ...] | None = None,
+        relations: Mapping[str, object] = _NO_RELATIONS,
+    ) -> None:
+        if not _is_int(start_time):
             raise ValueError("State start_time must be an integer")
-        values = self.values
+        if not isinstance(relations, Mapping):
+            raise TypeError("State relations must be a mapping")
         if isinstance(values, np.ndarray):
             if values.ndim == 0 or not all(values.shape):
                 raise ValueError("dense State requires a time axis and positive sizes")
-            if self.support is not None and tuple(self.support) != tuple(
-                product(*map(range, values.shape[1:]))
-            ):
-                raise ValueError("dense State support must match the spatial box")
+            box = values.shape[1:]
+            if support is not None:
+                support = tuple(support)
+                if support != tuple(product(*map(range, box))) or any(
+                    not _is_int(x) for point in support for x in point
+                ):
+                    raise ValueError("dense State support must match the spatial box")
             support = None
             values = _freeze_array(values)
         elif isinstance(values, Mapping):
-            support = _mapping_support(self.start_time, values, self.support)
-            values = MappingProxyType(
-                {key: _freeze(_unwrap(item)) for key, item in values.items()}
-            )
+            support = _mapping_support(start_time, values, support)
+            box = _mapped_box_shape(support)
+            values = MappingProxyType({k: _freeze(v) for k, v in values.items()})
         else:
             raise TypeError("State values must be an ndarray or mapping")
-        object.__setattr__(self, "values", values)
-        object.__setattr__(self, "support", support)
+        self._set_storage(start_time, values, support, _freeze(relations), box)
 
-        if not isinstance(self.relations, Mapping):
-            raise TypeError("State relations must be a mapping")
-        object.__setattr__(self, "relations", _freeze(self.relations))
+    def _set_storage(
+        self,
+        start_time: int,
+        values: np.ndarray | Mapping[Coordinate, object],
+        support: tuple[Coordinate, ...] | None,
+        relations: Mapping[str, object],
+        box: tuple[int, ...] | None,
+    ) -> None:
+        object.__setattr__(self, "start_time", start_time)
+        object.__setattr__(self, "_values", values)
+        object.__setattr__(self, "support", support)
+        object.__setattr__(self, "relations", relations)
+        object.__setattr__(self, "_box_shape", box)
+        if isinstance(values, np.ndarray):
+            shape = values.shape
+        else:
+            assert support is not None
+            spatial = box if box is not None else (len(support),)
+            shape = (len(values) // len(support), *spatial)
+        object.__setattr__(self, "_shape", shape)
+
+    def _with_values(
+        self, start_time: int, values: np.ndarray | dict[Coordinate, object]
+    ) -> State:
+        """Reuse support and relations with owned, already frozen cells only."""
+
+        state = object.__new__(State)
+        if isinstance(values, np.ndarray):
+            assert not values.flags.writeable and values.shape[1:] == self._box_shape
+        else:
+            assert self.support is not None
+            values = MappingProxyType(values)
+        state._set_storage(
+            start_time, values, self.support, self.relations, self._box_shape
+        )
+        return state
+
+    def __repr__(self) -> str:
+        storage = f"dense={self._values.dtype}" if self.is_dense else "mapped"
+        return f"State(times={self.times}, shape={self.shape}, {storage})"
+
+    @property
+    def values(self) -> np.ndarray | Mapping[Coordinate, object]:
+        if self.is_dense:
+            return self.as_array()
+        return self._values
 
     @property
     def is_dense(self) -> bool:
-        return isinstance(self.values, np.ndarray)
+        return self.support is None
 
     def __len__(self) -> int:
-        if isinstance(self.values, np.ndarray):
-            return self.values.shape[0]
-        assert self.support is not None
-        return len(self.values) // len(self.support)
+        return self._shape[0]
 
     @property
     def time(self) -> int:
@@ -354,10 +451,7 @@ class State:
 
     @property
     def shape(self) -> tuple[int, ...]:
-        if isinstance(self.values, np.ndarray):
-            return self.values.shape
-        assert self.support is not None
-        return (len(self), len(self.support))
+        return self._shape
 
     def __contains__(self, coordinate: object) -> bool:
         if (
@@ -366,17 +460,17 @@ class State:
             or not _is_int(coordinate[0])
         ):
             return False
-        if isinstance(self.values, np.ndarray):
+        if self._box_shape is not None:
             return (
-                len(coordinate) == self.values.ndim
+                len(coordinate) == len(self.shape)
                 and self.start_time <= coordinate[0] <= self.time
                 and all(
                     _is_int(index) and 0 <= index < size
-                    for index, size in zip(coordinate[1:], self.values.shape[1:])
+                    for index, size in zip(coordinate[1:], self._box_shape)
                 )
             )
         try:
-            return coordinate in self.values
+            return coordinate in self._values
         except TypeError:
             return False  # An unhashable address cannot be a mapping key.
 
@@ -387,6 +481,11 @@ class State:
     def __getitem__(self, key: Coordinate) -> object: ...
 
     def __getitem__(self, key: Coordinate | slice) -> object:
+        if isinstance(key, int):
+            raise TypeError(
+                "use state[t,] for a 0D coordinate or state[i:i+1] / state[-1:] "
+                "for a positional time slice"
+            )
         if isinstance(key, slice):
             if key.step not in (None, 1):
                 raise ValueError("State slices require a unit step")
@@ -394,63 +493,59 @@ class State:
             if stop <= start:
                 raise ValueError("State slices cannot be empty")
             first = self.start_time + start
-            values: np.ndarray | Mapping[Coordinate, object]
-            if isinstance(self.values, np.ndarray):
-                values = self.values[start:stop]
+            if self.is_dense:
+                values = self._values[start:stop]
             else:
                 times = range(first, self.start_time + stop)
-                values = {k: v for k, v in self.values.items() if k[0] in times}
-            return State(first, values, self.support, self.relations)
+                values = {k: v for k, v in self._values.items() if k[0] in times}
+            return self._with_values(first, values)
 
         if key not in self:
             raise KeyError(key)
-        if isinstance(self.values, np.ndarray):
-            return _unwrap(self.values[(key[0] - self.start_time, *key[1:])])
-        return self.values[key]
+        if self.is_dense:
+            return _unwrap(self._values[(key[0] - self.start_time, *key[1:])])
+        return self._values[key]
 
     def as_array(self) -> np.ndarray:
         """Return a read-only Cartesian array, materializing it if needed."""
 
-        if isinstance(self.values, np.ndarray):
-            return self.values
+        if self.is_dense:
+            view = self._values.view()
+            view.setflags(write=False)
+            return view
         shape = _spatial_box_shape(self)
         coordinates = product(self.times, *map(range, shape))
-        return _cell_array(
-            [self.values[key] for key in coordinates], (len(self), *shape)
-        )
+        return _cell_array([self._values[key] for key in coordinates], self.shape)
 
     def as_mapping(self) -> Mapping[Coordinate, object]:
         """Return the values keyed by absolute spacetime coordinate."""
 
-        if isinstance(self.values, Mapping):
-            return self.values
-        coordinates = product(self.times, *map(range, self.values.shape[1:]))
+        if not self.is_dense:
+            return self._values
+        coordinates = product(self.times, *map(range, self.shape[1:]))
         return MappingProxyType({key: self[key] for key in coordinates})
 
     def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
         if not isinstance(other, State):
             return False
         if (
             self.start_time != other.start_time
-            or len(self) != len(other)
-            or self.relations != other.relations
+            or self.shape != other.shape
+            or self._box_shape != other._box_shape
+            or not _value_equal(self.relations, other.relations)
         ):
             return False
-        if isinstance(self.values, np.ndarray) and isinstance(other.values, np.ndarray):
-            if self.values.shape != other.values.shape:
-                return False
-            if self.values.dtype == other.values.dtype and self.values.dtype != object:
-                return np.array_equal(self.values, other.values)
-            return all(
-                _unwrap(left) == _unwrap(right)
-                for left, right in zip(self.values.flat, other.values.flat)
-            )
-        return self.as_mapping() == other.as_mapping()
+        if self.is_dense == other.is_dense:
+            return _value_equal(self._values, other._values)
+        dense, mapped = (self, other) if self.is_dense else (other, self)
+        return all(_value_equal(dense[k], v) for k, v in mapped._values.items())
 
     def __reduce__(self) -> tuple[type[State], tuple[object, ...]]:
         return State, (
             self.start_time,
-            _unfreeze(self.values),
+            _unfreeze(self._values),
             self.support,
             _unfreeze(self.relations),
         )

@@ -14,7 +14,10 @@ from .core.spaces import Boundary, Clamp, Fixed, Periodic, Reflective
 from .core.states import (
     State,
     _cell_array,
+    _check_array,
+    _for_object_storage,
     _frames,
+    _freeze,
     _freeze_array,
     _is_int,
     _shift_window,
@@ -61,28 +64,15 @@ def numpy_ineligibility_reason(program: SimpleProgram, state: State) -> str | No
 
 
 def _fixed_dtype(grid: np.ndarray, value: object) -> np.dtype:
-    """Promote numeric reads without coercing symbols or rounding integers."""
+    """Keep the scalar categories of both interior and exterior reads."""
 
-    if grid.dtype.kind not in "biufc" or not np.isscalar(value):
+    if grid.dtype.kind not in "biufc" or type(value) not in (bool, int, float, complex):
         return np.dtype(object)
-    scalar = np.asarray(value)
-    if scalar.dtype.kind not in "biufc":
-        return np.dtype(object)
-    if grid.dtype.kind in "iu" and scalar.dtype.kind in "iu":
+    if grid.dtype.kind in "iu" and type(value) is int:
         bounds = np.iinfo(grid.dtype)
-        if bounds.min <= scalar.item() <= bounds.max:
+        if bounds.min <= value <= bounds.max:
             return grid.dtype
-    dtype = np.result_type(grid.dtype, scalar.dtype)
-    if dtype.kind in "fc":
-        # Incompatible signed and unsigned reads must still be integers.
-        if scalar.dtype.kind in "iu" and (
-            grid.dtype.kind in "iu" or scalar.astype(dtype).item() != scalar.item()
-        ):
-            return np.dtype(object)
-        if grid.dtype.kind in "iu" and grid.dtype.itemsize == 8:
-            if grid.max() > 2**53 or grid.min() < -(2**53):
-                return np.dtype(object)
-    return dtype
+    return _stack_dtype((grid, np.asarray(value)))
 
 
 def _fixed_neighbors(grid: np.ndarray, offsets: Offsets, value: object) -> np.ndarray:
@@ -103,7 +93,9 @@ def _fixed_neighbors(grid: np.ndarray, offsets: Offsets, value: object) -> np.nd
             slice(b + d, b + d + n) for b, d, n in zip(before, offset, grid.shape)
         )
 
-    padded[window((0,) * grid.ndim)] = grid
+    padded[window((0,) * grid.ndim)] = (
+        _for_object_storage(grid) if padded.dtype == object else grid
+    )
     return np.stack([padded[window(offset)] for offset in offsets])
 
 
@@ -200,53 +192,52 @@ def gather_neighbors(
     ]
     neighbors = np.empty((len(offsets), *window.shape[1:]), dtype=_stack_dtype(reads))
     for indices, group in zip(groups.values(), reads):
-        neighbors[indices] = group
+        neighbors[indices] = (
+            _for_object_storage(group) if neighbors.dtype == object else group
+        )
     return neighbors
 
 
-def step_frame_array(program: SimpleProgram, window: np.ndarray) -> np.ndarray:
+def step_frame_array(
+    program: SimpleProgram, window: np.ndarray, *, out: np.ndarray | None = None
+) -> np.ndarray:
     """Compute one spatial frame from a validated history window."""
 
     offsets = cast(Offsets, program.neighborhood)
     boundary = program.space.boundary
     shape = window.shape[1:]
     rule = program.rule
+    neighbors = gather_neighbors(window, offsets, boundary)
     if isinstance(rule, Rule) and rule.vectorized is not None:
-        neighbors = gather_neighbors(window, offsets, boundary)
         result = rule.vectorized(neighbors, *rule.parameters)
         if not isinstance(result, np.ndarray):
             raise TypeError("vectorized Rule must return an ndarray")
         if result.shape != shape:
             raise ValueError("vectorized Rule output shape must match the spatial grid")
+        if out is not None and out.dtype == result.dtype and result.dtype != object:
+            _check_array(result)
+            out[...] = result
+            result = out
+        else:
+            result = _freeze_array(result)
         if not alphabets.accepts_array(program.alphabet, result):
             raise ValueError("Rule output is outside Alphabet")
-        return _freeze_array(result) if result.dtype == object else result
+        return result
 
-    source = window
-    if (
-        isinstance(boundary, Fixed)
-        and window.dtype.kind in "biufc"
-        and type(_unwrap(boundary.value)) is not type(window.dtype.type(0).item())
-    ):
-        # Scalar rules may distinguish a float exterior from integer cells.
-        source = window.astype(object)
-    neighbors = gather_neighbors(source, offsets, boundary)
     cells: list[object] = []
     # The explicit cell count also works for a Neighborhood with zero rows.
     for observed in neighbors.reshape(len(offsets), prod(shape)).T:
-        value = rule(tuple(map(_unwrap, observed)))
+        value = _freeze(rule(tuple(map(_unwrap, observed))))
         if not alphabets.accepts(program.alphabet, value):
             raise ValueError("Rule output is outside Alphabet")
-        cells.append(_unwrap(value))
+        cells.append(value)
     return _cell_array(cells, shape, dtype=window.dtype)
 
 
 def step_numpy(program: SimpleProgram, state: State) -> State:
     window = state.as_array()
     frame = step_frame_array(program, window)
-    return State(
-        state.start_time + 1, _shift_window(window, frame), relations=state.relations
-    )
+    return state._with_values(state.start_time + 1, _shift_window(window, frame))
 
 
 def rollout_numpy(program: SimpleProgram, initial: State, limit: int) -> Episode:
@@ -255,7 +246,7 @@ def rollout_numpy(program: SimpleProgram, initial: State, limit: int) -> Episode
     from .rollout import Episode
 
     if limit == 0:
-        return Episode(program, initial)
+        return Episode._from_trusted(program, initial)
 
     window = initial.as_array()
     history = len(initial)
@@ -271,10 +262,12 @@ def rollout_numpy(program: SimpleProgram, initial: State, limit: int) -> Episode
     for i in range(history, total):
         if buffer is not None:
             window = buffer[i - history : i]
-        frame = step_frame_array(program, window)
+        out = buffer[i, ...] if buffer is not None else None
+        frame = step_frame_array(program, window, out=out)
         if buffer is not None:
             if frame.dtype == buffer.dtype:
-                buffer[i] = frame
+                if frame is not out:
+                    buffer[i] = frame
                 continue
             # Keep the completed prefix and the new frame. Never replay a hook.
             prefix = buffer[:i].copy()
@@ -282,7 +275,6 @@ def rollout_numpy(program: SimpleProgram, initial: State, limit: int) -> Episode
             window = prefix[-history:]
             buffer = None
 
-        frame = _freeze_array(frame)
         frames.append(frame)
         if i + 1 < total:
             window = _shift_window(window, frame)
@@ -291,6 +283,6 @@ def rollout_numpy(program: SimpleProgram, initial: State, limit: int) -> Episode
         buffer = _stack_arrays(frames)
     else:
         buffer.setflags(write=False)
-    return Episode(
-        program, State(initial.start_time, buffer, relations=initial.relations)
+    return Episode._from_trusted(
+        program, initial._with_values(initial.start_time, buffer)
     )
