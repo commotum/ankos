@@ -129,7 +129,9 @@ def test_reflection_and_clamping_at_both_ends(values: list[object]) -> None:
         (Periodic(), (6, 2, 8, 0)),
     ],
 )
-def test_square_edges_and_corners(boundary: Boundary, expected: tuple[int, ...]) -> None:
+def test_square_edges_and_corners(
+    boundary: Boundary, expected: tuple[int, ...]
+) -> None:
     square = seeds.dense(np.arange(9).reshape(3, 3))
     space = spaces.cartesian(("t", "y", "x"), boundary=boundary)
     addresses = ((-1, 0), (0, -1), (-1, -1), (3, 3))

@@ -58,9 +58,12 @@ assert next(stream) == episode.states[1]
 
 Space axes begin with `"t"`. `spaces.cartesian` builds a Space over a zero-based
 box. `spaces.relational` builds one over ordered addresses. Both accept
-`Boundary = Fixed | Periodic | None`. Use `Fixed(value)` or `spaces.fixed(value)`
-for a constant exterior, `Periodic()` or `spaces.periodic()` for box wrapping,
-and `None` for strict reads.
+`Boundary = Fixed | Periodic | Reflective | Clamp | None`.
+`Fixed(value)` supplies a constant exterior. On a box, `Periodic()` wraps,
+`Reflective()` mirrors across each edge cell and `Clamp()` repeats the nearest
+edge cell. The corresponding helpers are `spaces.fixed(value)`,
+`spaces.periodic()`, `spaces.reflective()` and `spaces.clamp()`. The default
+`None` raises `KeyError` on exterior reads.
 
 `neighborhoods.resolve(neighborhood, spatial_source, state)` translates
 offsets or calls `neighborhood(spatial_source, state)`. Both forms yield
@@ -104,8 +107,10 @@ relations. `evolve` yields the initial State first and advances on demand.
 States, including the initial State.
 
 NumPy is a core dependency. `backend="auto"` uses NumPy for dense Cartesian
-States with a fixed tuple of integer offsets and a `Fixed`,
-`Periodic(spaces.box_wrap)` or `None` boundary. Otherwise it uses Python.
+States with a fixed tuple of integer offsets and a boundary of `Fixed(value)`,
+`Periodic(spaces.box_wrap)`, `Reflective(spaces.box_reflect)`,
+`Clamp(spaces.box_clamp)` or `None`. Custom normalizers and other ineligible
+inputs use Python.
 `backend="numpy"` requires eligibility or raises `ValueError`.
 `backend="python"` always uses scalar reads and Rules. NumPy gathers reads
 for the whole grid and uses the Rule's vectorized hook when available.

@@ -64,12 +64,19 @@ The NumPy backend requires all four conditions.
 - The State is dense.
 - The Neighborhood is a fixed tuple of spatial offsets with integer
   components of type `int`, excluding booleans.
-- The boundary is `Fixed(value)`, `Periodic(spaces.box_wrap)` or `None`.
+- The boundary is `Fixed(value)`, `Periodic(spaces.box_wrap)`,
+  `Reflective(spaces.box_reflect)`, `Clamp(spaces.box_clamp)` or `None`.
 
-NumPy gathers the ordered reads for the whole grid. When a [Rule](RULES.md)
-has a `vectorized` hook, NumPy calls it once per step. Otherwise it calls the
-scalar Rule for each cell in box order. Both backends enforce the boundary
-law. An exterior read with `None` raises `KeyError`.
+`Periodic()`, `Reflective()` and `Clamp()` use the [box normalizers](SPACES.md)
+shown above by default. With a custom normalizer, `backend="auto"` uses
+Python and `backend="numpy"` raises `ValueError`.
+
+NumPy gathers the ordered reads for the whole grid. For reflection and
+clamping it builds one index vector per axis, so large offsets do not
+require padding the grid. When a [Rule](RULES.md) has a `vectorized` hook,
+NumPy calls it once per step. Otherwise it calls the scalar Rule for each
+cell in box order. Both backends enforce the boundary law. An exterior
+read with `None` raises `KeyError`.
 
 ## Arrays and shared storage
 

@@ -78,7 +78,9 @@ assert later.spacetime_values()[(8, 1)] == 1
 
 Space axes begin with `"t"`. The Neighborhood offsets have one component
 per spatial axis. A `Fixed(value)` boundary supplies one exterior value.
-`Periodic()` wraps around the box. The default boundary for
+`Periodic()` wraps around the box, `Reflective()` mirrors across the edge
+cell and `Clamp()` repeats that cell. On a row `[a, b, c, d]`, a read at
+`-1` returns `d`, `b` and `a` respectively. The default boundary for
 `spaces.cartesian` and `spaces.relational` is `None`, so an exterior read
 raises `KeyError`.
 
@@ -144,9 +146,10 @@ assert resumed.states[-1].time == 6
 
 `step`, `evolve` and `rollout` accept a keyword-only `backend`.
 
-- `"auto"` uses NumPy for dense Cartesian States with fixed integer offset
-  tuples and a `Fixed`, `Periodic(spaces.box_wrap)` or `None` boundary.
-  It falls back to Python for other inputs.
+- `"auto"` uses NumPy for dense Cartesian States with a fixed tuple of integer
+  offsets and a boundary of `Fixed(value)`, `Periodic()`, `Reflective()`,
+  `Clamp()` or `None`. It falls back to Python for custom normalizers and
+  other ineligible inputs.
 - `"numpy"` requires those conditions and raises `ValueError` otherwise.
 - `"python"` resolves each spatial address and calls the scalar Rule.
 

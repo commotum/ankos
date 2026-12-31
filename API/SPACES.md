@@ -52,25 +52,47 @@ assert vertices.coordinates(state) == (("b",), ("a",))
 ## Boundary laws
 
 Import `Boundary` from `ca.core` or `ca.core.spaces`. The alias is
-`Boundary = Fixed | Periodic | None`. Both boundary records are exported by `ca`.
+`Boundary = Fixed | Periodic | Reflective | Clamp | None`. Both `ca` and
+`ca.core` export all four boundary records.
 
-| Boundary | Helper | Exterior read |
+| Boundary | Helper | Default exterior read |
 | --- | --- | --- |
 | `Fixed(value)` | `spaces.fixed(value)` | Return `value`, which must belong to the program's Alphabet. |
-| `Periodic(normalize=box_wrap)` | `spaces.periodic(normalize=spaces.box_wrap)` | Read the address returned by `normalize(address, state)`. |
+| `Periodic(normalize=box_wrap)` | `spaces.periodic(normalize=spaces.box_wrap)` | Wrap each component modulo its axis size. |
+| `Reflective(normalize=box_reflect)` | `spaces.reflective(normalize=spaces.box_reflect)` | Mirror across the edge cell without repeating it. |
+| `Clamp(normalize=box_clamp)` | `spaces.clamp(normalize=spaces.box_clamp)` | Repeat the nearest edge cell. |
 | `None` | Default for both Space constructors | Strict. Raise `KeyError`. |
 
-`Periodic()` and `spaces.periodic()` use `spaces.box_wrap(address, state)`,
-which wraps each integer component modulo its axis size. A custom normalizer
-must return an address present in the State. Custom normalization uses the
-[Python backend](EPISODE.md).
+The box normalizers apply independently along each axis, including at
+corners. They require one integer per axis, excluding booleans. An axis
+of size one always maps to index `0`. For size `n > 1`, `spaces.box_reflect`
+uses whole-sample reflection with period `2 * n - 2`, matching NumPy's
+`mode="reflect"`. `spaces.box_clamp` limits indices to `0` through `n - 1`,
+matching `mode="edge"`.
+
+```python
+from ca import Clamp, Reflective, seeds, spaces
+
+row = seeds.dense(["a", "b", "c", "d"])
+
+def exterior(boundary):
+    space = spaces.cartesian(("t", "x"), boundary=boundary)
+    return [spaces.read(space, row, (x,)) for x in (-1, -2, -3, 4, 5, 6)]
+
+assert exterior(Reflective()) == ["b", "c", "d", "c", "b", "a"]
+assert exterior(Clamp()) == ["a", "a", "a", "d", "d", "d"]
+```
+
+`Periodic`, `Reflective` and `Clamp` also accept a custom callable
+`normalize(address, state)`. It must return an address present in the State.
+Custom normalization uses the [Python backend](EPISODE.md).
 
 ## Reads
 
 `spaces.read(space, state, coordinate)` takes a spatial tuple and returns the
 value at that address, applying the boundary law for exterior reads. A
-wrong-rank address, a missing value inside the enumerated support or an
-unresolved periodic target raises `ValueError`.
+wrong-rank address, a missing value inside the enumerated support or a
+normalized address outside the State raises `ValueError`.
 
 [Neighborhood](NEIGHBORHOODS.md) selects the addresses. Space resolves the
 reads. [Rule](RULES.md) receives the values in the selected order.

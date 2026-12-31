@@ -43,7 +43,10 @@ def numpy_ineligibility_reason(program: SimpleProgram, state: State) -> str | No
     boundary = program.space.boundary
     if isinstance(boundary, Periodic) and boundary.normalize is not spaces.box_wrap:
         return "Periodic boundaries must use box_wrap"
-    if isinstance(boundary, Reflective) and boundary.normalize is not spaces.box_reflect:
+    if (
+        isinstance(boundary, Reflective)
+        and boundary.normalize is not spaces.box_reflect
+    ):
         return "Reflective boundaries must use box_reflect"
     if isinstance(boundary, Clamp) and boundary.normalize is not spaces.box_clamp:
         return "Clamp boundaries must use box_clamp"

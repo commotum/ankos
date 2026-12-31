@@ -10,9 +10,11 @@ import numpy as np
 import pytest
 
 from ca import (
+    Clamp,
     Episode,
     Fixed,
     Periodic,
+    Reflective,
     Rule,
     SimpleProgram,
     State,
@@ -38,7 +40,9 @@ def _parity(program: SimpleProgram, initial: State, limit: int = 4) -> Episode:
     return actual
 
 
-@pytest.mark.parametrize("boundary", [Fixed(0), Fixed(1), Periodic()])
+@pytest.mark.parametrize(
+    "boundary", [Fixed(0), Fixed(1), Periodic(), Reflective(), Clamp()]
+)
 @pytest.mark.parametrize("width", [1, 2, 7, 15])
 def test_all_elementary_rules(width, boundary):
     space = spaces.cartesian(("t", "x"), boundary=boundary)
@@ -47,8 +51,10 @@ def test_all_elementary_rules(width, boundary):
         _parity(program, initial, 3)
 
 
-@pytest.mark.parametrize("shape", [(), (5,), (3, 4), (2, 3, 4)])
-@pytest.mark.parametrize("boundary", [Fixed(0), Fixed(1), Periodic()])
+@pytest.mark.parametrize("shape", [(), (5,), (1, 4), (3, 4), (2, 1, 3), (2, 3, 4)])
+@pytest.mark.parametrize(
+    "boundary", [Fixed(0), Fixed(1), Periodic(), Reflective(), Clamp()]
+)
 def test_scalar_rules_in_box_order(shape, boundary):
     rank = len(shape)
     space = spaces.cartesian(("t", "z", "y", "x")[: rank + 1], boundary=boundary)
@@ -75,15 +81,39 @@ def test_strict_boundaries():
                 step(exterior, initial, backend=backend)
 
 
-@pytest.mark.parametrize("boundary", [Fixed(1), Periodic()])
+@pytest.mark.parametrize("boundary", [Fixed(1), Periodic(), Reflective(), Clamp()])
 def test_offsets_larger_than_the_grid(boundary):
     program = SimpleProgram(
         spaces.cartesian(("t", "x"), boundary=boundary),
         tuple(range(7)),
-        ((10,), (-10,), (11,), (-12,), (0,)),
+        ((10,), (-10,), (11,), (-12,), (0,), (100,), (-100,)),
         lambda obs: sum(i * v for i, v in enumerate(obs, 1)) % 7,
     )
     _parity(program, seeds.dense([1, 3, 2, 5, 0]))
+
+
+@pytest.mark.parametrize("boundary", [Periodic(), Reflective(), Clamp()])
+@pytest.mark.parametrize(
+    "shape", [(1,), (2,), (4,), (3, 3), (1, 4), (3, 3, 3), (2, 1, 3), (1, 2, 3, 2)]
+)
+def test_gather_matches_each_spatial_read(shape, boundary):
+    rank = len(shape)
+    space = spaces.cartesian(("t", "w", "z", "y", "x")[: rank + 1], boundary=boundary)
+    # Each cell stores its own coordinate so every axis of a read is observable.
+    initial = seeds.dense(_cell_array(list(np.ndindex(shape)), shape))
+    offsets = tuple(product((-1, 0, 1), repeat=rank)) + (
+        (100, -10, 0, 1)[:rank],
+        (-100, 10, -1, 0)[:rank],
+        (2**100 + 1,) * rank,
+        (-(2**100 + 1),) * rank,
+    )
+    neighbors = gather_neighbors(initial.values, offsets, boundary)
+    assert neighbors.shape == (len(offsets), *shape)
+    assert neighbors.dtype == object
+    for source in space.coordinates(initial):
+        addresses = neighborhoods.resolve(offsets, source, initial)
+        expected = [spaces.read(space, initial, point) for point in addresses]
+        assert neighbors[(slice(None), *source)].tolist() == expected
 
 
 @pytest.mark.parametrize("shape", [(), (2, 3)])
@@ -188,16 +218,24 @@ def test_vectorized_dtype_change_keeps_completed_steps_without_replaying():
     assert all(not state.values.flags.writeable for state in episode.states)
 
 
-def test_tuple_cells_fixed_padding_and_pickle():
+@pytest.mark.parametrize(
+    "boundary, left",
+    [
+        (Fixed(("bg", 0)), ("bg", 0)),
+        (Reflective(), ("inactive", 1)),
+        (Clamp(), ("active", 0)),
+    ],
+)
+def test_tuple_cells_at_boundaries_and_pickle(boundary, left):
     cells = [("active", 0), ("inactive", 1)]
     alphabet = (*cells, ("bg", 0))
     initial = seeds.dense(_cell_array(cells, (2,)))
     assert initial.values.shape == (2,)
     assert initial.values.tolist() == cells
-    space = spaces.cartesian(("t", "x"), boundary=Fixed(("bg", 0)))
+    space = spaces.cartesian(("t", "x"), boundary=boundary)
     for rule in (lambda obs: obs[0], rules.lookup_table("shift", alphabet, alphabet)):
         episode = _parity(SimpleProgram(space, alphabet, ((-1,),), rule), initial)
-        assert episode.states[1].values.tolist() == [("bg", 0), ("active", 0)]
+        assert episode.states[1].values.tolist() == [left, ("active", 0)]
         for state in episode.states:
             restored = pickle.loads(pickle.dumps(state))
             assert restored == state
@@ -347,18 +385,38 @@ def test_invalid_vectorized_results_are_rejected(result, error, message):
     assert step(program, initial, backend="python").values.tolist() == [0, 1]
 
 
+@pytest.mark.parametrize(
+    "boundary, reason",
+    [
+        (Periodic, "Periodic boundaries must use box_wrap"),
+        (Reflective, "Reflective boundaries must use box_reflect"),
+        (Clamp, "Clamp boundaries must use box_clamp"),
+    ],
+)
+def test_custom_normalizers_require_python(boundary, reason):
+    space = spaces.cartesian(("t", "x"), boundary=boundary(lambda address, state: (2,)))
+    program = SimpleProgram(space, (0, 1, 2, 3), ((-1,),), lambda obs: obs[0])
+    initial = seeds.dense([0, 1, 2, 3])
+    assert numpy_ineligibility_reason(program, initial) == reason
+    expected = rollout(program, initial, 2, backend="python")
+    assert expected.states[1].values.tolist() == [2, 0, 1, 2]
+    assert rollout(program, initial, 2, backend="auto") == expected
+    with pytest.raises(ValueError, match=reason):
+        step(program, initial, backend="numpy")
+    with pytest.raises(ValueError, match=reason):
+        evolve(program, initial, backend="numpy")
+    with pytest.raises(ValueError, match=reason):
+        rollout(program, initial, 0, backend="numpy")
+
+
 def test_numpy_rejects_ineligible_inputs_and_auto_falls_back():
     line = spaces.cartesian(("t", "x"), boundary=Fixed(0))
-    custom_wrap = spaces.cartesian(
-        ("t", "x"), boundary=Periodic(lambda address, state: (0,))
-    )
     dense = seeds.dense([1, 0])
     mapped = State(0, (2,), dense.as_mapping())
     relational = seeds.relational({"a": 0, "b": 1}, {})
     for space, neighborhood, initial in (
         (spaces.relational(), neighborhoods.current, relational),
         (line, neighborhoods.current, dense),
-        (custom_wrap, ((-1,),), dense),
         (line, ((0.5,),), dense),
         (line, ((True,),), dense),
         (line, ((0,),), mapped),
@@ -383,11 +441,13 @@ def test_backend_validation_is_eager(operation, args):
 
 
 @pytest.mark.parametrize("shape", [(), (5,), (2, 3)])
+@pytest.mark.parametrize("boundary", [None, Reflective(), Clamp()])
 @pytest.mark.parametrize("backend", ["numpy", "auto"])
-def test_numeric_episodes_share_one_read_only_buffer(shape, backend):
-    space = spaces.cartesian(("t", "x", "y")[: len(shape) + 1])
+def test_numeric_episodes_share_one_read_only_buffer(shape, boundary, backend):
+    space = spaces.cartesian(("t", "x", "y")[: len(shape) + 1], boundary=boundary)
     rule = rules.lookup_table("invert", (1, 0), (0, 1))
-    program = SimpleProgram(space, (0, 1), ((0,) * len(shape),), rule)
+    offset = (0,) * len(shape) if boundary is None else (-1,) * len(shape)
+    program = SimpleProgram(space, (0, 1), (offset,), rule)
     initial = seeds.dense(np.zeros(shape, dtype=np.int64), time=8, relations={"k": [0]})
     episode = rollout(program, initial, 4, backend=backend)
     buffer = episode.to_array()
