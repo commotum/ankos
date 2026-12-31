@@ -8,7 +8,18 @@ from types import MappingProxyType
 import numpy as np
 import pytest
 
-from ca import Fixed, Periodic, Rule, SimpleProgram, State, rollout, seeds, spaces
+from ca import (
+    Clamp,
+    Fixed,
+    Periodic,
+    Reflective,
+    Rule,
+    SimpleProgram,
+    State,
+    rollout,
+    seeds,
+    spaces,
+)
 from ca.rollout import validate_state
 
 
@@ -252,6 +263,12 @@ def test_program_rejects_incomplete_support_and_invalid_values() -> None:
 def test_boundaries_are_typed_and_fixed_values_must_match_the_alphabet() -> None:
     assert spaces.fixed(1) == Fixed(1)
     assert spaces.periodic() == Periodic(spaces.box_wrap)
+    assert spaces.reflective() == Reflective(spaces.box_reflect)
+    assert spaces.clamp() == Clamp(spaces.box_clamp)
+    with pytest.raises(TypeError, match="Reflective normalization must be callable"):
+        Reflective(None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="Clamp normalization must be callable"):
+        Clamp(None)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="boundary"):
         spaces.cartesian(("t", "x"), boundary=("fixed", 0))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="fixed boundary"):
@@ -261,6 +278,34 @@ def test_boundaries_are_typed_and_fixed_values_must_match_the_alphabet() -> None
             neighborhood=((0,),),
             rule=_identity_rule,
         )
+
+
+def test_box_normalizers_require_matching_integer_addresses() -> None:
+    state = seeds.dense([[0, 1, 2]])
+    vertices = seeds.relational({"a": 1}, {})
+    for normalize in (spaces.box_wrap, spaces.box_reflect, spaces.box_clamp):
+        for address in ((True, 1), (0, 1.5), ("x", 0)):
+            with pytest.raises(TypeError, match="integers"):
+                normalize(address, state)
+        for address in ((0,), (0, 1, 2)):
+            with pytest.raises(ValueError, match="rank"):
+                normalize(address, state)
+        with pytest.raises(ValueError, match="box State shape"):
+            normalize((0,), vertices)
+
+
+@pytest.mark.parametrize("boundary", [Reflective(), Clamp()])
+def test_boundary_survives_pickle(boundary: Reflective | Clamp) -> None:
+    space = spaces.cartesian(("t", "x"), boundary=boundary)
+    program = SimpleProgram(space, (0, 1), ((-1,),), _identity_rule)
+    initial = seeds.dense([0, 1, 0])
+    episode = rollout(program, initial, 3)
+
+    assert pickle.loads(pickle.dumps(space)) == space
+    assert pickle.loads(pickle.dumps(program)) == program
+    restored = pickle.loads(pickle.dumps(episode))
+    assert restored == episode
+    assert rollout(restored.program, initial, 3, backend="numpy") == episode
 
 
 def test_program_rejects_neighborhood_offsets_with_wrong_rank() -> None:

@@ -2,15 +2,17 @@
 
 from . import alphabets, neighborhoods, rules, seeds, spaces, states
 from .rules import Rule
-from .spaces import Boundary, Fixed, Periodic, Space
+from .spaces import Boundary, Clamp, Fixed, Periodic, Reflective, Space
 from .states import Coordinate, State
 
 
 __all__ = [
     "Boundary",
+    "Clamp",
     "Coordinate",
     "Fixed",
     "Periodic",
+    "Reflective",
     "Rule",
     "Space",
     "State",

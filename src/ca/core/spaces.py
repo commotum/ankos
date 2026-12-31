@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from itertools import product
 
@@ -16,18 +16,44 @@ def box_coordinates(state: State) -> tuple[tuple[int, ...], ...]:
     return tuple(product(*(range(size) for size in shape)))
 
 
-def box_wrap(address: Coordinate, state: State) -> Coordinate:
-    """Wrap one Cartesian spatial address through State dimensions."""
+def _box_axes(address: Coordinate, state: State) -> Iterator[tuple[int, int]]:
+    """Pair each integer address component with its axis size."""
 
     shape = _box_shape(state.shape)
     if len(address) != len(shape):
         raise ValueError("address rank does not match box State shape")
-    wrapped: list[int] = []
     for value, size in zip(address, shape):
         if isinstance(value, bool) or not isinstance(value, int):
             raise TypeError("box addresses must contain integers")
-        wrapped.append(value % size)
-    return tuple(wrapped)
+        yield value, size
+
+
+def box_wrap(address: Coordinate, state: State) -> Coordinate:
+    """Wrap one Cartesian spatial address through State dimensions."""
+
+    return tuple(value % size for value, size in _box_axes(address, state))
+
+
+def box_reflect(address: Coordinate, state: State) -> Coordinate:
+    """Mirror each component across the edge cells without repeating them."""
+
+    reflected: list[int] = []
+    for value, size in _box_axes(address, state):
+        if size == 1:
+            reflected.append(0)
+            continue
+        period = 2 * size - 2
+        pos = value % period
+        reflected.append(pos if pos < size else period - pos)
+    return tuple(reflected)
+
+
+def box_clamp(address: Coordinate, state: State) -> Coordinate:
+    """Clamp each component to the nearest coordinate on its axis."""
+
+    return tuple(
+        max(0, min(size - 1, value)) for value, size in _box_axes(address, state)
+    )
 
 
 @dataclass(frozen=True)
@@ -48,7 +74,29 @@ class Periodic:
             raise TypeError("Periodic normalization must be callable")
 
 
-Boundary = Fixed | Periodic | None
+@dataclass(frozen=True)
+class Reflective:
+    """Reflect exterior addresses across State edges into realized support."""
+
+    normalize: Callable[[Coordinate, State], Coordinate] = box_reflect
+
+    def __post_init__(self) -> None:
+        if not callable(self.normalize):
+            raise TypeError("Reflective normalization must be callable")
+
+
+@dataclass(frozen=True)
+class Clamp:
+    """Clamp exterior addresses to the nearest realized edge coordinate."""
+
+    normalize: Callable[[Coordinate, State], Coordinate] = box_clamp
+
+    def __post_init__(self) -> None:
+        if not callable(self.normalize):
+            raise TypeError("Clamp normalization must be callable")
+
+
+Boundary = Fixed | Periodic | Reflective | Clamp | None
 
 
 @dataclass(frozen=True)
@@ -67,9 +115,11 @@ class Space:
         if len(set(axes)) != len(axes):
             raise ValueError("Space axes must be unique")
         if self.boundary is not None and not isinstance(
-            self.boundary, (Fixed, Periodic)
+            self.boundary, (Fixed, Periodic, Reflective, Clamp)
         ):
-            raise TypeError("Space boundary must be Fixed, Periodic, or None")
+            raise TypeError(
+                "Space boundary must be Fixed, Periodic, Reflective, Clamp, or None"
+            )
         if not callable(self.coordinates):
             raise TypeError("Space coordinates must be callable")
 
@@ -86,6 +136,22 @@ def periodic(
     """Return a periodic boundary using the supplied normalization."""
 
     return Periodic(normalize)
+
+
+def reflective(
+    normalize: Callable[[Coordinate, State], Coordinate] = box_reflect,
+) -> Reflective:
+    """Return a reflective boundary using the supplied normalization."""
+
+    return Reflective(normalize)
+
+
+def clamp(
+    normalize: Callable[[Coordinate, State], Coordinate] = box_clamp,
+) -> Clamp:
+    """Return a clamped boundary using the supplied normalization."""
+
+    return Clamp(normalize)
 
 
 def cartesian(
@@ -137,7 +203,7 @@ def read(space: Space, state: State, coordinate: Coordinate) -> object:
     boundary = space.boundary
     if isinstance(boundary, Fixed):
         return boundary.value
-    if isinstance(boundary, Periodic):
+    if isinstance(boundary, (Periodic, Reflective, Clamp)):
         target = boundary.normalize(coordinate, state)
         if target not in state:
             raise ValueError("Space normalization did not resolve to realized support")
@@ -147,15 +213,21 @@ def read(space: Space, state: State, coordinate: Coordinate) -> object:
 
 __all__ = [
     "Boundary",
+    "Clamp",
     "Fixed",
     "Periodic",
+    "Reflective",
     "Space",
+    "box_clamp",
     "box_coordinates",
+    "box_reflect",
     "box_wrap",
     "cartesian",
+    "clamp",
     "fixed",
     "periodic",
     "read",
+    "reflective",
     "relation_coordinates",
     "relational",
 ]

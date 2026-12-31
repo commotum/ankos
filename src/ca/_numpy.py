@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 
 from .core import alphabets, spaces
 from .core.rules import Rule
-from .core.spaces import Boundary, Fixed, Periodic
+from .core.spaces import Boundary, Clamp, Fixed, Periodic, Reflective
 from .core.states import State, _cell_array, _freeze_array, _unwrap
 from .simpleprograms import SimpleProgram
 
@@ -40,11 +41,13 @@ def numpy_ineligibility_reason(program: SimpleProgram, state: State) -> str | No
     ):
         return "Neighborhood offsets must contain integers"
     boundary = program.space.boundary
-    if boundary is None or isinstance(boundary, Fixed):
-        return None
-    if isinstance(boundary, Periodic) and boundary.normalize is spaces.box_wrap:
-        return None
-    return "Periodic boundaries must use box_wrap"
+    if isinstance(boundary, Periodic) and boundary.normalize is not spaces.box_wrap:
+        return "Periodic boundaries must use box_wrap"
+    if isinstance(boundary, Reflective) and boundary.normalize is not spaces.box_reflect:
+        return "Reflective boundaries must use box_reflect"
+    if isinstance(boundary, Clamp) and boundary.normalize is not spaces.box_clamp:
+        return "Clamp boundaries must use box_clamp"
+    return None
 
 
 def _fixed_dtype(grid: np.ndarray, value: object) -> np.dtype:
@@ -94,6 +97,44 @@ def _fixed_neighbors(grid: np.ndarray, offsets: Offsets, value: object) -> np.nd
     return np.stack([padded[window(offset)] for offset in offsets])
 
 
+def _reflect_indices(size: int, delta: int) -> np.ndarray:
+    if size == 1:
+        return np.zeros(1, dtype=np.intp)
+    period = 2 * size - 2
+    # Reduce arbitrary Python integers before adding them to intp indices.
+    delta %= period
+    pos = (np.arange(size, dtype=np.intp) + delta) % period
+    return np.where(pos < size, pos, period - pos)
+
+
+def _clamp_indices(size: int, delta: int) -> np.ndarray:
+    # A shift by the full span already sends every read to the same edge.
+    delta = max(1 - size, min(size - 1, delta))
+    return np.clip(np.arange(size, dtype=np.intp) + delta, 0, size - 1)
+
+
+def _indexed_neighbors(
+    grid: np.ndarray,
+    offsets: Offsets,
+    axis_index_fn: Callable[[int, int], np.ndarray],
+) -> np.ndarray:
+    """Gather each offset with one index vector per axis, independent of distance."""
+
+    reads: list[np.ndarray] = []
+    for offset in offsets:
+        if not any(offset):
+            reads.append(grid)
+        elif grid.ndim == 1:
+            reads.append(grid[axis_index_fn(grid.shape[0], offset[0])])
+        else:
+            axis_indices = [
+                np.arange(n, dtype=np.intp) if d == 0 else axis_index_fn(n, d)
+                for n, d in zip(grid.shape, offset)
+            ]
+            reads.append(grid[np.ix_(*axis_indices)])
+    return np.stack(reads)
+
+
 def gather_neighbors(
     grid: np.ndarray, offsets: Offsets, boundary: Boundary
 ) -> np.ndarray:
@@ -107,6 +148,10 @@ def gather_neighbors(
         raise KeyError("Neighborhood reads outside realized support")
     if isinstance(boundary, Fixed):
         return _fixed_neighbors(grid, offsets, boundary.value)
+    if isinstance(boundary, Reflective):
+        return _indexed_neighbors(grid, offsets, _reflect_indices)
+    if isinstance(boundary, Clamp):
+        return _indexed_neighbors(grid, offsets, _clamp_indices)
 
     axes = tuple(range(grid.ndim))
     return np.stack(

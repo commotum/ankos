@@ -11,9 +11,11 @@ import numpy as np
 import pytest
 
 from ca import (
+    Clamp,
     Episode,
     Fixed,
     Periodic,
+    Reflective,
     Rule,
     SimpleProgram,
     Space,
@@ -103,6 +105,54 @@ def test_periodic_and_fixed_boundaries_differ_at_edge() -> None:
     assert spaces.read(periodic.space, initial, (3,)) == 0
 
 
+@pytest.mark.parametrize("values", [[0, 1, 2, 3], ["a", "b", "c", "d"]])
+def test_reflection_and_clamping_at_both_ends(values: list[object]) -> None:
+    row = seeds.dense(values)
+    mirror = spaces.cartesian(("t", "x"), boundary=Reflective())
+    clamped = spaces.cartesian(("t", "x"), boundary=Clamp())
+
+    # Walk outward past a full reflection period on each side.
+    left = (1, 2, 3, 2, 1, 0, 1)
+    right = (2, 1, 0, 1, 2, 3, 2)
+    for distance, (i, j) in enumerate(zip(left, right), 1):
+        assert spaces.read(mirror, row, (-distance,)) == values[i]
+        assert spaces.read(mirror, row, (3 + distance,)) == values[j]
+        assert spaces.read(clamped, row, (-distance,)) == values[0]
+        assert spaces.read(clamped, row, (3 + distance,)) == values[3]
+
+
+@pytest.mark.parametrize(
+    "boundary, expected",
+    [
+        (Reflective(), (3, 1, 4, 4)),
+        (Clamp(), (0, 0, 0, 8)),
+        (Periodic(), (6, 2, 8, 0)),
+    ],
+)
+def test_square_edges_and_corners(boundary: Boundary, expected: tuple[int, ...]) -> None:
+    square = seeds.dense(np.arange(9).reshape(3, 3))
+    space = spaces.cartesian(("t", "y", "x"), boundary=boundary)
+    addresses = ((-1, 0), (0, -1), (-1, -1), (3, 3))
+    assert tuple(spaces.read(space, square, point) for point in addresses) == expected
+
+
+@pytest.mark.parametrize(
+    "boundary, expected",
+    [
+        (Reflective(), (9, 12, 13, 13)),
+        (Clamp(), (0, 0, 0, 26)),
+        (Periodic(), (18, 24, 26, 0)),
+    ],
+)
+def test_cube_faces_edges_and_corners(
+    boundary: Boundary, expected: tuple[int, ...]
+) -> None:
+    cube = seeds.dense(np.arange(27).reshape(3, 3, 3))
+    space = spaces.cartesian(("t", "z", "y", "x"), boundary=boundary)
+    addresses = ((-1, 0, 0), (-1, -1, 0), (-1, -1, -1), (3, 3, 3))
+    assert tuple(spaces.read(space, cube, point) for point in addresses) == expected
+
+
 def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
     state = State(7, (3,), {(0,): 1, (2,): 0})
     space = spaces.cartesian(("t", "x"), boundary=Fixed(0))
@@ -121,11 +171,12 @@ def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
         assert current is state
         return (0,)
 
-    custom = spaces.cartesian(("t", "x"), boundary=spaces.periodic(normalize))
-    assert spaces.read(custom, state, (3,)) == 1
-    invalid = spaces.cartesian(("t", "x"), boundary=Periodic(lambda a, s: a))
-    with pytest.raises(ValueError, match="normalization"):
-        spaces.read(invalid, state, (3,))
+    for boundary in (spaces.periodic, spaces.reflective, spaces.clamp):
+        custom = spaces.cartesian(("t", "x"), boundary=boundary(normalize))
+        assert spaces.read(custom, state, (3,)) == 1
+        invalid = spaces.cartesian(("t", "x"), boundary=boundary(lambda a, s: a))
+        with pytest.raises(ValueError, match="normalization"):
+            spaces.read(invalid, state, (3,))
 
 
 def test_relational_rollout_preserves_ordered_adjacency_and_can_resume() -> None:
@@ -171,6 +222,8 @@ def test_scalar_cartesian_states_have_one_empty_spatial_coordinate() -> None:
     assert seeds.dense(1) == initial
     assert spaces.box_coordinates(initial) == ((),)
     assert spaces.box_wrap((), initial) == ()
+    assert spaces.box_reflect((), initial) == ()
+    assert spaces.box_clamp((), initial) == ()
     assert () in initial
     assert initial[()] == 1
     assert initial.spacetime_values() == {(0,): 1}
