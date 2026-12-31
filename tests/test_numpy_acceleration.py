@@ -29,7 +29,7 @@ from ca import (
 )
 from ca._numpy import gather_neighbors, numpy_ineligibility_reason
 from ca.catalog.automata import elementary_ca as eca
-from ca.core.states import _cell_array
+from ca.core.states import _cell_array, _stack_arrays
 
 
 def _parity(program: SimpleProgram, initial: State, limit: int = 4) -> Episode:
@@ -46,7 +46,7 @@ def _parity(program: SimpleProgram, initial: State, limit: int = 4) -> Episode:
 @pytest.mark.parametrize("width", [1, 2, 7, 15])
 def test_all_elementary_rules(width, boundary):
     space = spaces.cartesian(("t", "x"), boundary=boundary)
-    initial = seeds.dense(([1, 0, 0, 0, 1, 0, 1, 1] * 2)[:width])
+    initial = seeds.dense([([1, 0, 0, 0, 1, 0, 1, 1] * 2)[:width]])
     for program in eca.programs(spaces=(space,)):
         _parity(program, initial, 3)
 
@@ -58,12 +58,12 @@ def test_all_elementary_rules(width, boundary):
 def test_scalar_rules_in_box_order(shape, boundary):
     rank = len(shape)
     space = spaces.cartesian(("t", "z", "y", "x")[: rank + 1], boundary=boundary)
-    offsets = ((1, -1, 2)[:rank], (-1, 2, 0)[:rank], (0,) * rank)
-    initial = seeds.dense(np.arange(24)[: int(np.prod(shape))].reshape(shape) % 7)
+    spatial = ((1, -1, 2)[:rank], (-1, 2, 0)[:rank], (0,) * rank)
+    initial = seeds.dense(np.arange(24)[: int(np.prod(shape))].reshape(1, *shape) % 7)
     program = SimpleProgram(
         space,
         tuple(range(7)),
-        offsets,
+        tuple((0, *offset) for offset in spatial),
         lambda obs: (obs[0] + 2 * obs[1] + 3 * obs[2]) % 7,
     )
     _parity(program, initial)
@@ -71,11 +71,11 @@ def test_scalar_rules_in_box_order(shape, boundary):
 
 def test_strict_boundaries():
     space = spaces.cartesian(("t", "x"))
-    initial = seeds.dense([1, 0])
-    center = SimpleProgram(space, (0, 1), ((0,),), lambda obs: obs[0])
+    initial = seeds.dense([[1, 0]])
+    center = SimpleProgram(space, (0, 1), ((0, 0),), lambda obs: obs[0])
     _parity(center, initial)
     for offset in (-1, 1):
-        exterior = SimpleProgram(space, (0, 1), ((offset,),), lambda obs: obs[0])
+        exterior = SimpleProgram(space, (0, 1), ((0, offset),), lambda obs: obs[0])
         for backend in ("auto", "numpy", "python"):
             with pytest.raises(KeyError):
                 step(exterior, initial, backend=backend)
@@ -86,10 +86,10 @@ def test_offsets_larger_than_the_grid(boundary):
     program = SimpleProgram(
         spaces.cartesian(("t", "x"), boundary=boundary),
         tuple(range(7)),
-        ((10,), (-10,), (11,), (-12,), (0,), (100,), (-100,)),
+        tuple((0, d) for d in (10, -10, 11, -12, 0, 100, -100)),
         lambda obs: sum(i * v for i, v in enumerate(obs, 1)) % 7,
     )
-    _parity(program, seeds.dense([1, 3, 2, 5, 0]))
+    _parity(program, seeds.dense([[1, 3, 2, 5, 0]]))
 
 
 @pytest.mark.parametrize("boundary", [Periodic(), Reflective(), Clamp()])
@@ -100,18 +100,19 @@ def test_gather_matches_each_spatial_read(shape, boundary):
     rank = len(shape)
     space = spaces.cartesian(("t", "w", "z", "y", "x")[: rank + 1], boundary=boundary)
     # Each cell stores its own coordinate so every axis of a read is observable.
-    initial = seeds.dense(_cell_array(list(np.ndindex(shape)), shape))
-    offsets = tuple(product((-1, 0, 1), repeat=rank)) + (
+    initial = seeds.dense(_cell_array(list(np.ndindex(shape)), (1, *shape)))
+    spatial = tuple(product((-1, 0, 1), repeat=rank)) + (
         (100, -10, 0, 1)[:rank],
         (-100, 10, -1, 0)[:rank],
         (2**100 + 1,) * rank,
         (-(2**100 + 1),) * rank,
     )
+    offsets = tuple((0, *offset) for offset in spatial)
     neighbors = gather_neighbors(initial.values, offsets, boundary)
     assert neighbors.shape == (len(offsets), *shape)
     assert neighbors.dtype == object
     for source in space.coordinates(initial):
-        addresses = neighborhoods.resolve(offsets, source, initial)
+        addresses = neighborhoods.resolve(offsets, (0, *source), initial)
         expected = [spaces.read(space, initial, point) for point in addresses]
         assert neighbors[(slice(None), *source)].tolist() == expected
 
@@ -123,7 +124,7 @@ def test_empty_neighborhood(shape):
         return 1
 
     space = spaces.cartesian(("t", "y", "x")[: len(shape) + 1])
-    initial = seeds.dense(np.zeros(shape, dtype=np.int64))
+    initial = seeds.dense(np.zeros((1, *shape), dtype=np.int64))
     assert gather_neighbors(initial.values, (), None).shape == (0, *shape)
     for rule in (constant, rules.lookup_table("one", [1], (0, 1))):
         program = SimpleProgram(space, (0, 1), (), rule)
@@ -134,43 +135,43 @@ def test_empty_neighborhood(shape):
     "value, dtype", [(0.5, np.float64), ("x", object), ((0, 0), object)]
 )
 def test_fixed_padding_preserves_exterior_values(value, dtype):
-    initial = seeds.dense([1, 0, 0])
-    neighbors = gather_neighbors(initial.values, ((-1,), (1,)), Fixed(value))
+    initial = seeds.dense([[1, 0, 0]])
+    neighbors = gather_neighbors(initial.values, ((0, -1), (0, 1)), Fixed(value))
     assert neighbors.dtype == dtype
     assert neighbors.tolist() == [[value, 1, 0], [0, 0, value]]
     program = SimpleProgram(
         spaces.cartesian(("t", "x"), boundary=Fixed(value)),
         (0, 1, value),
-        ((-1,),),
+        ((0, -1),),
         lambda obs: obs[0],
     )
     episode = _parity(program, initial)
-    assert type(episode.states[1][(1,)]) is int
+    assert type(episode[1, 1]) is int
 
 
 def test_vectorized_fixed_float_boundary():
     program = SimpleProgram(
         spaces.cartesian(("t", "x"), boundary=Fixed(0.5)),
         (0, 1, 0.5),
-        ((-1,),),
+        ((0, -1),),
         Rule("shift", lambda obs: obs[0], vectorized=lambda neighbors: neighbors[0]),
     )
-    episode = _parity(program, seeds.dense([1, 0, 1]))
-    assert episode.states[1].values.dtype == np.float64
-    assert episode.states[1].values.tolist() == [0.5, 1, 0]
+    episode = _parity(program, seeds.dense([[1, 0, 1]]))
+    assert episode.values.dtype == np.float64
+    assert episode.values[1].tolist() == [0.5, 1, 0]
 
 
 def test_mixed_integer_reads_stay_exact():
     program = SimpleProgram(
         spaces.cartesian(("t", "x"), boundary=Fixed(-1)),
         lambda value: type(value) is int,
-        ((-1,),),
+        ((0, -1),),
         lambda obs: obs[0] ^ 1,
     )
-    initial = seeds.dense(np.array([0, 1, 0], dtype=np.uint64))
-    assert _parity(program, initial).states[1].values.tolist() == [-2, 1, 0]
-    large = np.array([2**53 + 1])
-    neighbors = gather_neighbors(large, ((-1,), (0,)), Fixed(0.5))
+    initial = seeds.dense(np.array([[0, 1, 0]], dtype=np.uint64))
+    assert _parity(program, initial).values[1].tolist() == [-2, 1, 0]
+    large = np.array([[2**53 + 1]])
+    neighbors = gather_neighbors(large, ((0, -1), (0, 0)), Fixed(0.5))
     assert neighbors.tolist() == [[0.5], [2**53 + 1]]
 
 
@@ -179,16 +180,20 @@ def test_integer_widening_on_first_or_later_steps(start):
     program = SimpleProgram(
         spaces.cartesian(("t", "x")),
         lambda x: type(x) is int,
-        ((0,),),
+        ((0, 0),),
         lambda obs: obs[0] + 1,
     )
-    initial = seeds.dense(np.array([start], dtype=np.int8), time=-3)
+    initial = seeds.dense(np.array([[start]], dtype=np.int8), start_time=-3)
     episode = _parity(program, initial, 5)
-    for i, state in enumerate(episode.states):
+    assert episode.values.dtype == np.int64
+    assert not episode.values.flags.writeable
+    for i in range(len(episode)):
+        state = episode[i : i + 1]
         assert state.time == i - 3
-        assert state[(0,)] == start + i
-        assert state.values.dtype == (np.int8 if start + i < 128 else np.int64)
-        assert not state.values.flags.writeable
+        assert state[i - 3, 0] == start + i
+    stream = evolve(program, initial)
+    for i in range(6):
+        assert next(stream).values.dtype == (np.int8 if start + i < 128 else np.int64)
     huge = _cell_array([2**80], (1,), dtype=np.dtype(np.int8))
     assert huge.dtype == object and huge[0] == 2**80
 
@@ -203,19 +208,18 @@ def test_vectorized_dtype_change_keeps_completed_steps_without_replaying():
     program = SimpleProgram(
         spaces.cartesian(("t", "x")),
         lambda value: True,
-        ((0,),),
+        ((0, 0),),
         Rule(
             "advance",
             lambda obs: obs[0] + (1 if obs[0] < 2 else 0.25),
             vectorized=advance,
         ),
     )
-    episode = _parity(program, seeds.dense([0]), 5)
+    episode = _parity(program, seeds.dense([[0]]), 5)
     assert inputs == [0, 1, 2, 2.25, 2.5]
-    assert episode.states[2].values.dtype == np.int64
-    assert episode.states[3].values.dtype == np.float64
-    assert episode.states[-1][(0,)] == 2.75
-    assert all(not state.values.flags.writeable for state in episode.states)
+    assert episode.values.dtype == np.float64
+    assert episode[5, 0] == 2.75
+    assert not episode.values.flags.writeable
 
 
 @pytest.mark.parametrize(
@@ -229,14 +233,15 @@ def test_vectorized_dtype_change_keeps_completed_steps_without_replaying():
 def test_tuple_cells_at_boundaries_and_pickle(boundary, left):
     cells = [("active", 0), ("inactive", 1)]
     alphabet = (*cells, ("bg", 0))
-    initial = seeds.dense(_cell_array(cells, (2,)))
-    assert initial.values.shape == (2,)
-    assert initial.values.tolist() == cells
+    initial = seeds.dense(_cell_array(cells, (1, 2)))
+    assert initial.values.shape == (1, 2)
+    assert initial.values.tolist() == [cells]
     space = spaces.cartesian(("t", "x"), boundary=boundary)
     for rule in (lambda obs: obs[0], rules.lookup_table("shift", alphabet, alphabet)):
-        episode = _parity(SimpleProgram(space, alphabet, ((-1,),), rule), initial)
-        assert episode.states[1].values.tolist() == [left, ("active", 0)]
-        for state in episode.states:
+        episode = _parity(SimpleProgram(space, alphabet, ((0, -1),), rule), initial)
+        assert episode.values[1].tolist() == [left, ("active", 0)]
+        for i in range(len(episode)):
+            state = episode[i : i + 1]
             restored = pickle.loads(pickle.dumps(state))
             assert restored == state
             assert restored.values.dtype == object
@@ -260,7 +265,7 @@ def test_lookup_table_big_endian_indexing_and_pickle(alphabet):
         eca.NEIGHBORHOOD,
         rule,
     )
-    _parity(program, seeds.dense([*alphabet, alphabet[-1]]))
+    _parity(program, seeds.dense([[*alphabet, alphabet[-1]]]))
 
 
 def test_lookup_table_validation_and_singleton_alphabet():
@@ -272,8 +277,8 @@ def test_lookup_table_validation_and_singleton_alphabet():
             rules.lookup_table("bad", [0] * length, alphabet)
     rule = rules.lookup_table("singleton", ["a"], ("a",))
     assert rule(()) == rule(("a", "a", "a")) == "a"
-    program = SimpleProgram(spaces.cartesian(("t", "x")), ("a",), ((0,), (0,)), rule)
-    _parity(program, seeds.dense(["a", "a"]))
+    program = SimpleProgram(spaces.cartesian(("t", "x")), ("a",), ((0, 0), (0, 0)), rule)
+    _parity(program, seeds.dense([["a", "a"]]))
     binary = rules.lookup_table("binary", (1, 0), (0, 1))
     for obs in ((0, 0), (-1,), (2,)):
         with pytest.raises(ValueError):
@@ -330,14 +335,15 @@ def test_evolve_validates_once_and_advances_on_demand(backend):
         eca.NEIGHBORHOOD,
         eca.rule(30),
     )
-    initial = seeds.dense([1, 0, 1], time=5)
+    initial = seeds.dense([[1, 0, 1]], start_time=5)
     stream = evolve(program, initial, backend=backend)
     assert checked == [1, 0, 1]
     assert next(stream) is initial
     assert len(checked) == 3
     states = tuple(islice(stream, 6))
     assert len(checked) == 7 * 3
-    assert states == rollout(program, initial, 6, backend="python").states[1:]
+    episode = rollout(program, initial, 6, backend="python")
+    assert states == tuple(episode[i : i + 1] for i in range(1, 7))
 
 
 def test_auto_calls_vectorized_hook_and_python_bypasses_it():
@@ -351,16 +357,16 @@ def test_auto_calls_vectorized_hook_and_python_bypasses_it():
     program = SimpleProgram(
         spaces.cartesian(("t", "x")),
         (0, 1),
-        ((0,),),
+        ((0, 0),),
         Rule("invert", lambda obs: 1 - obs[0], vectorized=invert),
     )
-    initial = seeds.dense([0, 1])
+    initial = seeds.dense([[0, 1]])
     expected = rollout(program, initial, 4, backend="python")
     assert not calls
-    assert step(program, initial) == expected.states[1]
+    assert step(program, initial) == expected[1:2]
     assert rollout(program, initial, 4) == expected
     assert calls == [(1, 2)] * 5
-    assert initial.values.tolist() == [0, 1]
+    assert initial.values.tolist() == [[0, 1]]
 
 
 @pytest.mark.parametrize(
@@ -375,14 +381,14 @@ def test_invalid_vectorized_results_are_rejected(result, error, message):
     program = SimpleProgram(
         spaces.cartesian(("t", "x")),
         (0, 1),
-        ((0,),),
+        ((0, 0),),
         Rule("broken", lambda obs: obs[0], vectorized=lambda neighbors: result),
     )
-    initial = seeds.dense([0, 1])
+    initial = seeds.dense([[0, 1]])
     for backend in ("auto", "numpy"):
         with pytest.raises(error, match=message):
             step(program, initial, backend=backend)
-    assert step(program, initial, backend="python").values.tolist() == [0, 1]
+    assert step(program, initial, backend="python").values.tolist() == [[0, 1]]
 
 
 @pytest.mark.parametrize(
@@ -395,11 +401,11 @@ def test_invalid_vectorized_results_are_rejected(result, error, message):
 )
 def test_custom_normalizers_require_python(boundary, reason):
     space = spaces.cartesian(("t", "x"), boundary=boundary(lambda address, state: (2,)))
-    program = SimpleProgram(space, (0, 1, 2, 3), ((-1,),), lambda obs: obs[0])
-    initial = seeds.dense([0, 1, 2, 3])
+    program = SimpleProgram(space, (0, 1, 2, 3), ((0, -1),), lambda obs: obs[0])
+    initial = seeds.dense([[0, 1, 2, 3]])
     assert numpy_ineligibility_reason(program, initial) == reason
     expected = rollout(program, initial, 2, backend="python")
-    assert expected.states[1].values.tolist() == [2, 0, 1, 2]
+    assert expected.values[1].tolist() == [2, 0, 1, 2]
     assert rollout(program, initial, 2, backend="auto") == expected
     with pytest.raises(ValueError, match=reason):
         step(program, initial, backend="numpy")
@@ -411,15 +417,15 @@ def test_custom_normalizers_require_python(boundary, reason):
 
 def test_numpy_rejects_ineligible_inputs_and_auto_falls_back():
     line = spaces.cartesian(("t", "x"), boundary=Fixed(0))
-    dense = seeds.dense([1, 0])
-    mapped = State(0, (2,), dense.as_mapping())
-    relational = seeds.relational({"a": 0, "b": 1}, {})
+    dense = seeds.dense([[1, 0]])
+    mapped = State(0, dense.as_mapping())
+    relational = seeds.relational({(0, "a"): 0, (0, "b"): 1}, {})
     for space, neighborhood, initial in (
         (spaces.relational(), neighborhoods.current, relational),
         (line, neighborhoods.current, dense),
-        (line, ((0.5,),), dense),
-        (line, ((True,),), dense),
-        (line, ((0,),), mapped),
+        (line, ((0, 0.5),), dense),
+        (line, ((0, True),), dense),
+        (line, ((0, 0),), mapped),
     ):
         program = SimpleProgram(space, (0, 1), neighborhood, lambda obs: obs[0])
         assert numpy_ineligibility_reason(program, initial)
@@ -447,19 +453,20 @@ def test_numeric_episodes_share_one_read_only_buffer(shape, boundary, backend):
     space = spaces.cartesian(("t", "x", "y")[: len(shape) + 1], boundary=boundary)
     rule = rules.lookup_table("invert", (1, 0), (0, 1))
     offset = (0,) * len(shape) if boundary is None else (-1,) * len(shape)
-    program = SimpleProgram(space, (0, 1), (offset,), rule)
-    initial = seeds.dense(np.zeros(shape, dtype=np.int64), time=8, relations={"k": [0]})
+    program = SimpleProgram(space, (0, 1), ((0, *offset),), rule)
+    initial = seeds.dense(np.zeros((1, *shape), dtype=np.int64), start_time=8, relations={"k": [0]})
     episode = rollout(program, initial, 4, backend=backend)
     buffer = episode.to_array()
     assert buffer is episode.to_array()
     assert buffer.flags.c_contiguous and not buffer.flags.writeable
     assert buffer.shape == (5, *shape)
-    for i, state in enumerate(episode.states):
+    for i in range(len(episode)):
+        state = episode[i : i + 1]
         assert state.time == 8 + i and state.relations == initial.relations
         assert state.values.base is buffer
         assert not state.values.flags.writeable
-        assert np.shares_memory(state.values, buffer[i, ...])
-        np.testing.assert_array_equal(state.values, buffer[i])
+        assert np.shares_memory(state.values, buffer[i : i + 1])
+        np.testing.assert_array_equal(state.values, buffer[i : i + 1])
         assert (state.values == i % 2).all()
         with pytest.raises(ValueError):
             state.values[...] = 0
@@ -470,12 +477,13 @@ def test_numeric_episodes_share_one_read_only_buffer(shape, boundary, backend):
     assert not restored.to_array().flags.writeable
 
 
-def test_to_array_stacks_out_of_order_views():
+def test_to_array_preserves_order_of_noncontiguous_input():
     program = eca.program(30)
     buffer = rollout(program, eca.centered_seed(7), 3, backend="numpy").to_array()
-    states = tuple(State(i, (7,), buffer[j]) for i, j in enumerate((0, 2, 1, 3)))
-    array = Episode(program, states).to_array()
-    np.testing.assert_array_equal(array, buffer[[0, 2, 1, 3]])
+    data = State(0, buffer[::-1])
+    array = Episode(program, data).to_array()
+    assert array is data.values
+    np.testing.assert_array_equal(array, buffer[[3, 2, 1, 0]])
     assert not array.flags.writeable
 
 
@@ -484,16 +492,18 @@ def test_short_rollouts_keep_the_seed_and_detach_hook_results():
     program = SimpleProgram(
         spaces.cartesian(("t", "x")),
         (0, 1),
-        ((0,),),
+        ((0, 0),),
         Rule("invert", lambda obs: 1 - obs[0], vectorized=lambda neighbors: result),
     )
-    initial = seeds.dense([0, 1])
-    assert rollout(program, initial, 0, backend="numpy").states[0] is initial
+    initial = seeds.dense([[0, 1]])
+    assert rollout(program, initial, 0, backend="numpy").data is initial
     episode = rollout(program, initial, 1, backend="numpy")
-    assert episode.states[0] is initial
+    assert episode[:1] == initial
+    assert episode.values is episode.to_array()
+    assert episode.values.flags.c_contiguous
     result[:] = 0
-    assert episode.states[1].values.tolist() == [1, 0]
-    assert not episode.states[1].values.flags.writeable
+    assert episode.values[1].tolist() == [1, 0]
+    assert not episode.values.flags.writeable
 
 
 def test_object_hook_results_freeze_mutable_cells():
@@ -507,19 +517,120 @@ def test_object_hook_results_freeze_mutable_cells():
         (),
         Rule("label", lambda obs: cell, vectorized=lambda neighbors: result),
     )
-    episode = rollout(program, seeds.dense([0]), 3, backend="numpy")
+    episode = rollout(program, seeds.dense([[0]]), 3, backend="numpy")
     cell["labels"].append("b")
-    for state in episode.states[1:]:
-        assert state[(0,)] == {"labels": ("a",)}
+    for t in range(1, 4):
+        assert episode[t, 0] == {"labels": ("a",)}
         with pytest.raises(TypeError):
-            state[(0,)]["labels"] = ()
+            episode[t, 0]["labels"] = ()
 
 
 def test_rule_30_speed_and_scalar_prefix():
     program = eca.program(30)
-    initial = seeds.dense([0] * 128 + [1] + [0] * 127)
+    initial = seeds.dense([[0] * 128 + [1] + [0] * 127])
     start = perf_counter()
     episode = rollout(program, initial, 200, backend="numpy")
     assert perf_counter() - start < 1.0
     assert episode.to_array().shape == (201, 256)
-    assert episode.states[:6] == rollout(program, initial, 5, backend="python").states
+    assert episode[:6] == rollout(program, initial, 5, backend="python").data
+
+
+@pytest.mark.parametrize(
+    "left, right, dtype",
+    [
+        (np.uint64(2**63 + 1), np.int64(-1), object),
+        (np.uint64(1), np.int64(-1), object),
+        (np.int64(2**53 + 1), np.float64(0.5), object),
+        (np.int64(-(2**53 + 1)), np.float64(0.5), object),
+        (np.int8(-1), np.uint8(255), np.int16),
+        (np.float32(0.125), np.int64(3), np.float64),
+        (np.bool_(True), np.int64(1), object),
+    ],
+)
+def test_frame_stacking_is_lossless_and_read_only(left, right, dtype):
+    array = _stack_arrays([np.asarray(left), np.asarray(right)])
+    assert array.dtype == dtype
+    assert array.tolist() == [left.item(), right.item()]
+    assert not array.flags.writeable
+    if dtype is object:
+        assert type(array[0]) is type(left.item())
+        assert type(array[1]) is type(right.item())
+
+
+@pytest.mark.parametrize("history", [1, 2])
+@pytest.mark.parametrize("limit", [1, 4])
+def test_timeline_does_not_round_large_unsigned_seed_values(history, limit):
+    large = 2**63 + 1
+    initial = seeds.dense(np.full(history, large, dtype=np.uint64))
+    rule = Rule(
+        "negative",
+        lambda observed: -1,
+        vectorized=lambda neighbors: np.array(-1, dtype=np.int64),
+    )
+    program = SimpleProgram(
+        spaces.cartesian(("t",)), (large, -1), ((1 - history,),), rule
+    )
+    episode = _parity(program, initial, limit)
+    assert episode.values.dtype == object
+    assert episode.values.tolist() == [large] * history + [-1] * limit
+    assert episode[0,] == large and type(episode[0,]) is int
+    assert episode[:history] == initial
+    assert episode[1 : history + 1] == step(program, initial)
+    assert initial != seeds.dense(np.full(history, float(large)))
+
+
+@pytest.mark.parametrize("boundary", [Fixed(0), Periodic(), Reflective(), Clamp()])
+def test_mixed_spacetime_gather_preserves_duplicates_and_order(boundary):
+    window = np.arange(18).reshape(3, 2, 3)
+    state = seeds.dense(window, start_time=-1)
+    space = spaces.cartesian(("t", "y", "x"), boundary=boundary)
+    offsets = ((-1, 1, 0), (0, 0, -1), (-2, 0, 0), (-1, 1, 0), (0, 0, 1))
+    neighbors = gather_neighbors(window, offsets, boundary)
+    for point in space.coordinates(state):
+        addresses = neighborhoods.resolve(offsets, (state.time, *point), state)
+        expected = [spaces.read(space, state, address) for address in addresses]
+        assert neighbors[(slice(None), *point)].tolist() == expected
+    assert not np.shares_memory(neighbors, window)
+
+
+def test_fixed_padding_promotes_only_one_lag_without_rounding_other_lags():
+    large = 2**63 + 1
+    window = np.array([[large, 0], [1, 0]], dtype=np.uint64)
+    offsets = ((0, -1), (-1, 0), (0, 0), (-1, 0))
+    neighbors = gather_neighbors(window, offsets, Fixed(0.5))
+    assert neighbors.dtype == object
+    assert neighbors.tolist() == [[0.5, 1], [large, 0], [1, 0], [large, 0]]
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        ((0, 0), (-1, 0), (0, 0)),
+        ((0, -1), (0, 0), (0, 1)),
+        ((0, -1), (-1, 0), (0, 1)),
+    ],
+)
+def test_mutating_vectorized_hooks_cannot_edit_history_or_retained_rows(offsets):
+    gathered = []
+
+    def mutate(neighbors):
+        gathered.append(neighbors)
+        output = neighbors[0].copy()
+        neighbors[...] = 9
+        return output
+
+    program = SimpleProgram(
+        spaces.cartesian(("t", "x"), boundary=Periodic()),
+        (0, 1),
+        offsets,
+        Rule("copy", lambda obs: obs[0], vectorized=mutate),
+    )
+    values = [[0, 1, 0], [1, 0, 1]][-program.history :]
+    initial = seeds.dense(values)
+    episode = _parity(program, initial, 6)
+    assert len(gathered) == 6
+    for array in gathered:
+        assert not np.shares_memory(array, episode.values)
+        assert not np.shares_memory(array, initial.values)
+    assert initial.values.tolist() == values
+    assert episode[: program.history] == initial
