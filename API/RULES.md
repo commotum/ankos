@@ -35,9 +35,36 @@ assert majority((0, 0, 1)) == 0
 
 The [NumPy backend](EPISODE.md) calls
 `rule.vectorized(neighbors, *rule.parameters)` when supplied. The input is
-an array of shape `(len(program.neighborhood), *state.shape)`. The leading
-axis follows offset order. The hook must return an `np.ndarray` of shape
-`state.shape` with the same cell results as the scalar function.
+a detached array of shape `(K, *spatial)`, where `K = len(program.neighborhood)`
+and `spatial = state.values.shape[1:]`. The leading axis follows offset order,
+including repeated reads across lags. Mutating the input cannot change
+the history window.
+
+The hook must return an `np.ndarray` of shape `spatial` with the same cell
+results as the scalar function. For a system with no spatial axes,
+`neighbors.shape == (K,)` and the result has shape `()`. Widen narrow
+integers before arithmetic that could overflow.
+
+```python
+import numpy as np
+from ca import Rule, SimpleProgram, neighborhoods, seeds, spaces, step
+
+def transition(observed):
+    current, previous = observed
+    return (3 * current + previous) % 97
+
+def vectorized(neighbors):
+    current, previous = neighbors.astype(np.int64)
+    return np.asarray((3 * current + previous) % 97, dtype=np.uint8)
+
+program = SimpleProgram(
+    spaces.cartesian(("t",)), range(97), neighborhoods.lags(0, -1),
+    Rule("ar2", transition, vectorized=vectorized),
+)
+initial = seeds.dense(np.array([10, 90], dtype=np.uint8), start_time=-1)
+assert step(program, initial, backend="numpy")[1,] == 86
+assert step(program, initial, backend="python")[1,] == 86
+```
 
 Without a hook, NumPy gathers the reads and calls the scalar Rule per cell.
 The Python backend always uses the scalar Rule.

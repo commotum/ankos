@@ -2,7 +2,7 @@
 
 ## Definition
 
-An Alphabet specifies the values admitted at one spatial coordinate. Use
+An Alphabet specifies the values admitted at one spacetime coordinate. Use
 a membership container or a predicate. An ordered tuple gives finite
 [lookup tables](RULES.md) a definite symbol order.
 
@@ -30,8 +30,8 @@ assert alphabets.accepts_array(binary, np.array([[0, 1], [1, 0]]))
   Alphabets and falls back to individual membership checks.
 
 [SimpleProgram](SIMPLEPROGRAM.md) checks a fixed boundary value at
-construction. [Execution](EPISODE.md) checks the starting State and the
-values produced by the Rule.
+construction. [Execution](EPISODE.md) checks every slice of the initial
+history and each new value produced by the Rule.
 
 ## One selected Alphabet
 

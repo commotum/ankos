@@ -15,7 +15,7 @@ pair directly to [rollout](EPISODE.md).
 | Name | Value |
 | --- | --- |
 | `ALPHABET` | `(0, 1)` |
-| `NEIGHBORHOOD` | `((-1,), (0,), (1,))` in left/self/right order |
+| `NEIGHBORHOOD` | `((0, -1), (0, 0), (0, 1))` in left/self/right order |
 | `DEFAULT_SPACE` | `spaces.cartesian(("t", "x"), boundary=Fixed(0))` |
 
 ```text
@@ -28,12 +28,14 @@ centered_seeds(widths) -> Iterator[State]
 ```
 
 `rule(number)` selects a [vectorized Rule](RULES.md) with a Wolfram index
-from 0 through 255. `program` requires axes `("t", "x")`. For each number
-in order, `programs` yields one program per selected Space.
+from 0 through 255. `program` requires a Cartesian Space with one spatial
+axis of any name. Its history is one. For each number in order, `programs`
+yields one program per selected Space.
 
 `centered_seed(width)` uses [seeds.dense](SEEDS.md) to place a single
 `1` in the center of a row of zeros at time zero. Width must be a positive
-odd integer. The Space supplies the boundary law for this finite row.
+odd integer. The State has shape `(1, width)`. The Space supplies the
+boundary law for this finite row.
 
 ## Combining sources
 

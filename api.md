@@ -1,50 +1,43 @@
 # ANKoS API
 
-A `SimpleProgram` specifies the dynamics. A `State` supplies one complete
-spatial slice at one explicit time. An `Episode` records the program and
-the consecutive States of a finite run.
+A [SimpleProgram](API/SIMPLEPROGRAM.md) specifies the dynamics. A
+[State](API/STATES.md) stores a block of consecutive times. An
+[Episode](API/EPISODE.md) records the program and one State containing
+the entire run.
 
 ```text
-SPACES        -> SPACE
-ALPHABETS     -> ALPHABET
-NEIGHBORHOODS -> NEIGHBORHOOD
-RULES         -> RULE
-
-SPACE + ALPHABET + NEIGHBORHOOD + RULE -> SIMPLEPROGRAM
-SEEDS                                  -> STATE (initial time, usually t=0)
-step(SIMPLEPROGRAM, STATE)             -> STATE (time + 1)
-evolve(SIMPLEPROGRAM, STATE)           -> lazy Iterator[STATE]
-rollout(SIMPLEPROGRAM, STATE, limit)   -> EPISODE(program, states)
-```
-
-## The three execution records
-
-```text
+Space(axes, boundary, coordinates)
 SimpleProgram(space, alphabet, neighborhood, rule)
-State(time, shape, values, relations=...)
-Episode(program, states)
+State(start_time, values, support=None, relations=...)
+Episode(program, data)
 ```
 
-All three are frozen records. Initial conditions stay separate from
-[SimpleProgram](API/SIMPLEPROGRAM.md) so one program can run from different
-patterns, compatible shapes and starting times.
+Time is the first axis. Coordinates are `(t, *spatial)` and fixed offsets
+are `(dt, *displacement)`. For every fixed offset on a dense Cartesian box,
+
+```text
+len(offset) == len(space.axes) == space.ndim == state.values.ndim
+```
 
 ```python
 from ca import evolve, rollout, seeds, step
 from ca.catalog.automata import elementary_ca
 
 program = elementary_ca.program(30)
-initial = seeds.dense([0, 0, 1, 0, 0], time=7)
+initial = seeds.dense([[0, 0, 1, 0, 0]], start_time=7)
 episode = rollout(program, initial, limit=2)
 
+assert program.history == 1
 assert episode.program is program
-assert [state.time for state in episode.states] == [7, 8, 9]
-assert episode.states[1] == step(program, initial)
-assert episode.to_array().shape == (3, 5)
+assert episode.data.times == range(7, 10)
+assert episode.shape == (3, 5)
+assert episode[8, 1] == 1
+assert episode[:1] == initial
+assert episode[1:2] == step(program, initial)
 
 stream = evolve(program, initial)
-assert next(stream) == initial
-assert next(stream) == episode.states[1]
+assert next(stream) is initial
+assert next(stream) == episode[1:2]
 ```
 
 ## Program values
@@ -53,44 +46,42 @@ assert next(stream) == episode.states[1]
 | --- | --- | --- |
 | [space](API/SPACES.md) | `Space(axes, boundary, coordinates)` | Axes, spatial enumeration and exterior reads |
 | [alphabet](API/ALPHABETS.md) | Membership container or predicate | Values admitted at each coordinate |
-| [neighborhood](API/NEIGHBORHOODS.md) | Flat tuple of spatial offsets or callable | Ordered read addresses |
-| [rule](API/RULES.md) | Plain callable or named `Rule` | One successor value for the observed tuple |
+| [neighborhood](API/NEIGHBORHOODS.md) | Tuple of spacetime offsets or callable | Ordered read addresses |
+| [rule](API/RULES.md) | Plain callable or named `Rule` | One new value for the observed tuple |
 
-Space axes begin with `"t"`. `spaces.cartesian` builds a Space over a zero-based
-box. `spaces.relational` builds one over ordered addresses. Both accept
-`Boundary = Fixed | Periodic | Reflective | Clamp | None`.
-`Fixed(value)` supplies a constant exterior. On a box, `Periodic()` wraps,
-`Reflective()` mirrors across each edge cell and `Clamp()` repeats the nearest
-edge cell. The corresponding helpers are `spaces.fixed(value)`,
-`spaces.periodic()`, `spaces.reflective()` and `spaces.clamp()`. The default
-`None` raises `KeyError` on exterior reads.
+Space axes begin with `"t"`. `space.spatial_ndim == space.ndim - 1`.
+`space.coordinates(state)` enumerates spatial tuples for one slice.
+`spaces.cartesian` uses a zero-based box. `spaces.relational` uses ordered
+vertices. Both accept `Boundary = Fixed | Periodic | Reflective | Clamp | None`.
+The default `None` raises `KeyError` on exterior reads.
 
-`neighborhoods.resolve(neighborhood, spatial_source, state)` translates
-offsets or calls `neighborhood(spatial_source, state)`. Both forms yield
-ordered spatial addresses. `spaces.read(space, state, coordinate)` resolves
-each read through the boundary law. The scalar Rule receives the values in
-that order.
+At source `(state.time, *spatial)`, `neighborhoods.resolve` adds the offsets
+in order or calls `neighborhood(source, state)`. Each `dt` is an integer
+at most zero. `dt=0` reads the newest slice. `dt=-1` reads its predecessor.
+`spaces.read(space, state, coordinate)` checks time before applying any
+spatial boundary. The Rule receives the resulting values in read order.
 
-`Rule(name, function, parameters=(), index=None, vectorized=None)` defines
-a named transition. Calling `rule(observed)` invokes
-`function(observed, *parameters)`. Both
-`rules.lookup_table(name, table, alphabet, *, index=None)` and
-`elementary_ca.rule(number)` supply scalar and vectorized implementations.
+`program.history` is the required window length `H`. For fixed offsets it is
+one minus the smallest `dt`, or one for an empty tuple. A callable can set
+a positive integer `.history` and otherwise uses one.
 
-## Initial and successor States
+## Seeds and indexing
 
-[Seeds](API/SEEDS.md) build [States](API/STATES.md). `seeds.dense` accepts
-nested values or an array. `seeds.from_array` preserves an array's shape
-and dtype. `seeds.relational` accepts address values and named relations.
-All three default to `time=0`.
+```text
+seeds.dense(values, *, start_time=0, relations=...) -> State
+seeds.relational(values, relations, *, vertices=None, start_time=None) -> State
+```
 
-State stores time once in `state.time`. `state.shape` describes the realized
-dimensions or support. `state.values` holds a read-only `np.ndarray` for
-dense grids or an immutable `MappingProxyType` keyed by spatial tuples for
-general support. `state.relations` holds any named relation data.
+[Dense seeds](API/SEEDS.md) take a rectangular sequence or NumPy array of
+shape `(T, *spatial)`, oldest first. Relational seeds take a mapping keyed
+by `(t, v)` with the same vertices at each time. The earliest key supplies
+the default start time.
 
-Use `state.as_array()` for a complete Cartesian box, `state.as_mapping()` for
-spatial keys and `state.spacetime_values()` for explicit `(t, *spatial)` keys.
+`len(state)` counts time slices. `state.time` is the newest absolute time.
+Tuple keys use absolute coordinates. Slices use relative positions and
+return nonempty States with unit stride. `state.as_array()` returns a
+read-only Cartesian array. `state.as_mapping()` returns an immutable
+mapping with spacetime keys.
 
 ## Execution
 
@@ -100,25 +91,30 @@ evolve(program, initial, *, backend="auto") -> Iterator[State]
 rollout(program, initial, limit, *, backend="auto") -> Episode
 ```
 
-Each operation checks rank, complete support and Alphabet membership up
-front. `step` builds a new slice at `state.time + 1`, preserving shape and
-relations. `evolve` yields the initial State first and advances on demand.
-`rollout` takes a nonnegative integer step count and records `limit + 1`
-States, including the initial State.
+Each operation checks for exactly `H` slices, compatible rank and support,
+and Alphabet membership. `step` drops the oldest slice and appends one at
+`state.time + 1`. `evolve` yields the initial window and advances on demand.
+`rollout` records `H + limit` slices. With zero steps, `episode.data is initial`.
 
-NumPy is a core dependency. `backend="auto"` uses NumPy for dense Cartesian
-States with a fixed tuple of integer offsets and a boundary of `Fixed(value)`,
-`Periodic(spaces.box_wrap)`, `Reflective(spaces.box_reflect)`,
-`Clamp(spaces.box_clamp)` or `None`. Custom normalizers and other ineligible
-inputs use Python.
-`backend="numpy"` requires eligibility or raises `ValueError`.
-`backend="python"` always uses scalar reads and Rules. NumPy gathers reads
-for the whole grid and uses the Rule's vectorized hook when available.
+```python
+from ca import SimpleProgram, neighborhoods, rollout, seeds, spaces
 
-For NumPy rollouts with `limit >= 2` and a constant non-object dtype, each
-State views one slice of a contiguous read-only `(limit + 1, *shape)` buffer.
-`episode.to_array()` returns the buffer in O(1) time. Without a shared buffer,
-it stacks the Cartesian slices.
+program = SimpleProgram(spaces.cartesian(("t",)), range(97),
+                        neighborhoods.lags(0, -1), lambda obs: sum(obs) % 97)
+initial = seeds.dense([2, 3], start_time=-1)
+episode = rollout(program, initial, 2)
 
-See [Episode](API/EPISODE.md) for execution details, [Presets](API/PRESET.md)
+H = program.history
+assert H == 2 and episode.to_array().tolist() == [2, 3, 5, 8]
+assert episode[-H:].start_time == 1
+assert rollout(program, episode[-H:], 1).to_array().tolist() == [5, 8, 13]
+```
+
+`backend="auto"` uses NumPy for dense Cartesian arrays with integer offsets
+and built-in boundary handling. Other inputs use Python. `"numpy"` requires
+eligibility. `"python"` always uses scalar reads and Rules. NumPy gathers
+`(K, *spatial)` reads for `K` offsets. A vectorized Rule returns one array of
+shape `spatial`. Dense `episode.to_array()` returns the stored array directly.
+
+See [execution](API/EPISODE.md) for backend details, [presets](API/PRESET.md)
 for catalog sources and [API/README.md](API/README.md) for the full index.

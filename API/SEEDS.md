@@ -1,80 +1,75 @@
 # Seeds
 
-The `ca.seeds` functions build initial [States](STATES.md). Each returns a
-complete `State` with an explicit integer time, normally `0`.
+The two `ca.seeds` builders return immutable [States](STATES.md). Supply
+exactly `program.history` consecutive time slices to start a run.
 
 ```text
-seeds.dense(values, *, time=0, relations=...) -> State
-seeds.from_array(array, *, time=0, relations=...) -> State
-seeds.relational(values, relations, *, shape=None, time=0) -> State
+seeds.dense(values, *, start_time=0, relations=...) -> State
+seeds.relational(values, relations, *, vertices=None, start_time=None) -> State
 ```
 
 ## Dense values
 
-`seeds.dense` infers the spatial shape from rectangular nested lists or
-tuples. Each level supplies one axis. Axes must be nonempty. A scalar gives
-shape `()`. Mixed symbols can use object storage.
+`seeds.dense` accepts rectangular nested lists or tuples. Each level gives
+one axis, starting with time. The oldest value comes first. All axes must
+be nonempty. A bare scalar has no time axis and raises `ValueError`.
 
 ```python
 from ca import seeds
 
-row = seeds.dense((0, 0, 1, 0, 0))
-grid = seeds.dense([[0, 1, 0], [1, 0, 1]], time=4)
-assert row.shape == (5,) and row.time == 0
-assert grid.shape == (2, 3) and grid[(1, 2)] == 1
+history = seeds.dense([2, 3], start_time=-1)
+row = seeds.dense([[0, 0, 1, 0, 0]])
+grid = seeds.dense([[[0, 1, 0], [1, 0, 1]]], start_time=4)
+assert history.shape == (2,) and history[-1,] == 2
+assert row.shape == (1, 5) and row.time == 0
+assert grid.shape == (1, 2, 3) and grid[4, 1, 2] == 1
 ```
 
 ## NumPy arrays
 
-`seeds.from_array` takes an `np.ndarray` and preserves its shape and dtype.
-`seeds.dense` uses the same path for array inputs. Both builders default
-`relations` to an empty mapping.
+Passing an `np.ndarray` to `seeds.dense` preserves its shape and dtype.
+State copies writable arrays and checks the full base chain before reusing
+a read-only view. The default `relations` is an empty mapping.
 
 ```python
 import numpy as np
 from ca import seeds
 
-array = np.array([0, 1, 0], dtype=np.uint8)
-initial = seeds.from_array(array, time=7)
-array[1] = 0
-assert initial[(1,)] == 1
+array = np.array([[0, 1, 0]], dtype=np.uint8)
+view = array[:1]
+view.setflags(write=False)
+initial = seeds.dense(view, start_time=7)
+array[0, 1] = 0
+assert initial[7, 1] == 1
 assert initial.values.dtype == np.uint8
 assert not initial.values.flags.writeable
 ```
 
-State copies writable arrays and can reuse read-only storage. For tuple-valued
-cells, fill an object array of the desired spatial shape so the tuples each
-occupy one cell.
+For tuple-valued cells, fill an object array of the desired spacetime
+shape. Each tuple then occupies one cell.
 
 ## Relational values
 
-`seeds.relational` takes a value mapping and a relation mapping. It normalizes
-each address to a one-component spatial tuple. Keys `"a"` and `("a",)`
-denote the same coordinate. Duplicates after normalization are invalid.
+Use `(t, vertex)` keys. The earliest time supplies `start_time` unless
+given explicitly, in which case it must match. Every time must have exactly
+the same set of vertices. The default order follows insertion at the
+earliest time. Supply `vertices` to choose another order.
 
 ```python
 from ca import seeds
 
 initial = seeds.relational(
-    values={"a": 1, ("b",): 0},
+    values={(4, "a"): 1, (4, "b"): 0, (5, "a"): 0, (5, "b"): 1},
     relations={"adjacent": {"a": ("b",), "b": ("a",)}},
-    time=4,
+    vertices=("b", "a"),
 )
-assert initial.shape == ("a", "b")
-assert initial.as_mapping() == {("a",): 1, ("b",): 0}
+assert initial.start_time == 4 and initial.time == 5
+assert initial.shape == (2, 2)
+assert initial.support == (("b",), ("a",))
+assert initial[:1].as_mapping() == {(4, "a"): 1, (4, "b"): 0}
 ```
 
-By default, `shape` lists the addresses in input order. Supply an explicit
-tuple to choose their enumeration order. Pass `{}` for `relations` when no
-named relation is needed.
-
-## Why initialization stays separate
-
-One [SimpleProgram](SIMPLEPROGRAM.md) can run on rows of different widths,
-different patterns or different starting times. The initial State supplies
-the concrete shape, values and relations. The program supplies the dynamics.
-
-`step`, `evolve` and `rollout` check rank, complete support and Alphabet
-membership when the program and State meet. A
-[relation Neighborhood](NEIGHBORHOODS.md) checks its named relation when it
-selects addresses.
+Pass `{}` for `relations` when no named relation is needed.
+A [relation Neighborhood](NEIGHBORHOODS.md) checks its named relation
+when it selects addresses. [Execution](EPISODE.md) checks history,
+rank, support and Alphabet membership when a program and State meet.

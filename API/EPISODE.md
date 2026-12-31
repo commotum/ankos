@@ -2,14 +2,14 @@
 
 ## Definition
 
-`Episode(program, states)` is a frozen record of a finite run.
+`Episode(program, data)` is a frozen record of a finite run. It stores
+the [SimpleProgram](SIMPLEPROGRAM.md) and one [State](STATES.md) spanning
+the initial history and all new time slices.
 
-- `program` is the [SimpleProgram](SIMPLEPROGRAM.md) that produced the run.
-- `states` is a nonempty `tuple[State, ...]` in consecutive time order.
-  Each State after the first has time one greater than its predecessor.
-
-A rollout keeps the initial [State](STATES.md) and exactly `limit` successors.
-For `0 <= i <= limit`, `episode.states[i].time == initial.time + i`.
+`episode.values`, `start_time`, `time`, `shape` and `relations` expose the
+corresponding properties of `episode.data`. `len(episode)` counts time
+slices. A tuple key reads a value at an absolute spacetime coordinate.
+A slice returns a State using positions relative to the timeline.
 
 ## Execution
 
@@ -19,33 +19,43 @@ evolve(program, initial, *, backend="auto") -> Iterator[State]
 rollout(program, initial, limit, *, backend="auto") -> Episode
 ```
 
-- `step` constructs one complete successor at `state.time + 1`. It preserves
-  shape and relations and leaves the source State untouched.
-- `evolve` validates immediately and returns a lazy iterator. The first
-  `next` yields `initial`. Each later `next` advances one step.
-- `rollout` takes a nonnegative integer `limit`, excluding booleans.
-  `len(episode.states) == limit + 1`. A zero limit still validates the input.
-
-All three check the starting State's rank, support and Alphabet membership.
+Each operation requires exactly `H = program.history` slices. It checks
+rank, complete spatial support and Alphabet membership immediately.
 For a separate check, import `validate_state` from `ca.rollout` and call
 `validate_state(program, state)`. Execution checks Rule outputs as it goes.
 
+- `step` computes one spatial slice at `state.time + 1`, drops the oldest
+  slice and returns an immutable window of length `H`.
+- `evolve` yields `initial` first and advances one step on demand. It
+  retains only the current history window between steps.
+- `rollout` accepts a nonnegative integer `limit`, excluding booleans.
+  It records `H + limit` slices. With zero steps, `episode.data is initial`.
+
+For `0 <= i <= limit`, the window after `i` steps is `episode[i:i+H]`.
+Use `episode[-H:]` to resume from the last window.
+
 ```python
-from ca import evolve, rollout, seeds, step
-from ca.catalog.automata import elementary_ca
+from itertools import islice
+from ca import SimpleProgram, evolve, neighborhoods, rollout, seeds, spaces, step
 
-program = elementary_ca.program(30)
-initial = seeds.dense([0, 0, 1, 0, 0], time=7)
+program = SimpleProgram(
+    spaces.cartesian(("t",)),
+    range(97),
+    neighborhoods.lags(0, -1),
+    lambda observed: sum(observed) % 97,
+)
+initial = seeds.dense([2, 3], start_time=-1)
+H = program.history
 episode = rollout(program, initial, limit=3)
-assert episode.program is program
-assert [state.time for state in episode.states] == [7, 8, 9, 10]
-
-stream = evolve(program, initial)
-assert next(stream) is initial
-assert next(stream) == step(program, initial) == episode.states[1]
-
-resumed = rollout(episode.program, episode.states[1], limit=2)
-assert resumed.states == episode.states[1:]
+assert len(episode) == H + 3
+assert episode[:H] == initial
+assert episode[1:H+1] == step(program, initial)
+assert episode[1,] == 5
+assert tuple(islice(evolve(program, initial), 4)) == tuple(
+    episode[i:i+H] for i in range(4)
+)
+resumed = rollout(program, episode[-H:], limit=2)
+assert resumed.data == rollout(program, initial, 5)[3:]
 ```
 
 ## Backends
@@ -56,38 +66,31 @@ NumPy is a core dependency. The keyword-only `backend` selects how to advance.
 | --- | --- |
 | `"auto"` | Use NumPy when eligible, otherwise use Python. |
 | `"numpy"` | Require NumPy eligibility or raise `ValueError`. |
-| `"python"` | Resolve each coordinate and call the scalar Rule, bypassing the vectorized hook. |
+| `"python"` | Resolve each address and call the scalar Rule, bypassing the vectorized hook. |
 
 The NumPy backend requires all four conditions.
 
 - The Space uses `spaces.box_coordinates`, as in `spaces.cartesian`.
 - The State is dense.
-- The Neighborhood is a fixed tuple of spatial offsets with integer
+- The Neighborhood is a tuple of spacetime offsets with integer
   components of type `int`, excluding booleans.
 - The boundary is `Fixed(value)`, `Periodic(spaces.box_wrap)`,
   `Reflective(spaces.box_reflect)`, `Clamp(spaces.box_clamp)` or `None`.
 
 `Periodic()`, `Reflective()` and `Clamp()` use the [box normalizers](SPACES.md)
-shown above by default. With a custom normalizer, `backend="auto"` uses
-Python and `backend="numpy"` raises `ValueError`.
+above. Custom normalizers require Python. Both backends raise `KeyError`
+on an exterior read with `None`.
 
-NumPy gathers the ordered reads for the whole grid. For reflection and
-clamping it builds one index vector per axis, so large offsets do not
-require padding the grid. When a [Rule](RULES.md) has a `vectorized` hook,
-NumPy calls it once per step. Otherwise it calls the scalar Rule for each
-cell in box order. Both backends enforce the boundary law. An exterior
-read with `None` raises `KeyError`.
+NumPy gathers each lag from `window[-1 + dt]` and preserves offset order
+and duplicates. A [vectorized Rule](RULES.md) receives a detached array of
+shape `(K, *spatial)` once per step and returns one spatial frame. Without
+a hook, NumPy calls the scalar Rule per cell in box order.
 
-## Arrays and shared storage
+## Arrays and storage
 
-`episode.to_array()` returns a read-only `np.ndarray` with time on the first
-axis. For a Cartesian rollout its shape is `(limit + 1, *initial.shape)`.
-
-NumPy rollouts share one C-contiguous, read-only buffer when `limit >= 2`
-and every State has the same non-object dtype. This includes homogeneous
-numeric runs. Each `state.values` is a zero-copy view of its slice, including
-slice zero. The first State equals the input but can be a different object.
-`Episode.to_array()` returns that buffer in O(1) time.
+`episode.to_array()` delegates to `episode.data.as_array()`. Dense episodes
+return their read-only array of shape `(H + limit, *spatial)` in O(1) time.
+Slicing returns a read-only view of the selected times.
 
 ```python
 import numpy as np
@@ -99,12 +102,14 @@ initial = elementary_ca.centered_seed(7)
 episode = rollout(program, initial, limit=2, backend="numpy")
 array = episode.to_array()
 assert array.shape == (3, 7) and not array.flags.writeable
-assert array is episode.to_array()
-assert np.shares_memory(episode.states[1].values, array[1])
+assert array is episode.values
+assert np.shares_memory(episode[1:2].values, array[1])
 ```
 
-Without a shared buffer, `to_array()` stacks the results of
-`state.as_array()`. This covers short runs, Python execution, object arrays
-and dtype changes. Each State must describe a complete Cartesian box of the
-same shape, or conversion raises `ValueError`. For labeled relational
-support, use `state.as_mapping()`.
+For a positive limit and one non-object dtype, NumPy fills a single
+C-contiguous buffer. If the dtype changes, execution keeps the completed
+prefix and continues without replaying any step. Stacking uses object
+storage when numeric promotion would lose precision.
+
+Mapped episodes materialize an array only for complete Cartesian boxes.
+For labeled graphs use `episode.data.as_mapping()`.

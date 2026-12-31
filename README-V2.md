@@ -1,19 +1,14 @@
 # ANKoS
 
-ANKoS is a small coordinate-first kernel for defining and executing simple
+ANKoS is a small spacetime-first kernel for defining and executing simple
 programs. It requires Python 3.10 or later and NumPy 2.2.6 or later.
 
 ```text
-SPACES        -> SPACE
-ALPHABETS     -> ALPHABET
-NEIGHBORHOODS -> NEIGHBORHOOD
-RULES         -> RULE
-
 SPACE + ALPHABET + NEIGHBORHOOD + RULE -> SIMPLEPROGRAM
-SEEDS                                  -> STATE (initial time, usually t=0)
-step(SIMPLEPROGRAM, STATE)             -> STATE (time + 1)
+SEEDS                                  -> STATE with H time slices
+step(SIMPLEPROGRAM, STATE)             -> STATE shifted by one slice
 evolve(SIMPLEPROGRAM, STATE)           -> lazy Iterator[STATE]
-rollout(SIMPLEPROGRAM, STATE, limit)   -> EPISODE(program, states)
+rollout(SIMPLEPROGRAM, STATE, limit)   -> EPISODE(program, data)
 ```
 
 ## Quick example
@@ -29,8 +24,10 @@ program = elementary_ca.program(30)
 initial = elementary_ca.centered_seed(7)
 episode = rollout(program, initial, limit=2)
 
+assert initial.shape == (1, 7)
 assert episode.program is program
-assert [state.time for state in episode.states] == [0, 1, 2]
+assert episode[:1] == initial
+assert episode[1, 2] == 1
 assert episode.to_array().tolist() == [
     [0, 0, 0, 1, 0, 0, 0],
     [0, 0, 1, 1, 1, 0, 0],
@@ -38,9 +35,10 @@ assert episode.to_array().tolist() == [
 ]
 ```
 
-`Episode(program, states)` retains the program and a tuple of consecutive
-States. The first row is the initial State, so a rollout of `limit` steps
-contains `limit + 1` States.
+`Episode(program, data)` holds one immutable [State](API/STATES.md) for the
+whole timeline. The first axis is time. Tuple keys such as `episode[1, 2]`
+identify a cell by its absolute time and spatial position. A slice such as
+`episode[:1]` selects a block by position and returns a State.
 
 ## Define a program
 
@@ -48,66 +46,90 @@ contains `limit + 1` States.
 
 | Value | Responsibility |
 | --- | --- |
-| [Space](API/SPACES.md) | Name the axes, enumerate spatial coordinates and resolve exterior reads. |
+| [Space](API/SPACES.md) | Name the axes, enumerate spatial sites and resolve exterior reads. |
 | [Alphabet](API/ALPHABETS.md) | Specify which values a cell can hold. |
-| [Neighborhood](API/NEIGHBORHOODS.md) | Select read addresses in order. |
+| [Neighborhood](API/NEIGHBORHOODS.md) | Select spacetime coordinates in read order. |
 | [Rule](API/RULES.md) | Map the observed values to one successor value. |
 
 Here a cell becomes `1` if any of the left, center and right cells is `1`.
 
 ```python
-from ca import Fixed, Rule, SimpleProgram, seeds, spaces, step
-
-def any_observed_value(observed):
-    return int(any(observed))
+from ca import Fixed, SimpleProgram, neighborhoods, seeds, spaces, step
 
 program = SimpleProgram(
     space=spaces.cartesian(("t", "x"), boundary=Fixed(0)),
     alphabet=(0, 1),
-    neighborhood=((-1,), (0,), (1,)),
-    rule=Rule("any_observed_value", any_observed_value),
+    neighborhood=neighborhoods.ball(1, 1),
+    rule=lambda observed: int(any(observed)),
 )
-initial = seeds.dense([0, 0, 1, 0, 0], time=7)
+initial = seeds.dense([[0, 0, 1, 0, 0]], start_time=7)
 later = step(program, initial)
 
+assert program.neighborhood == ((0, -1), (0, 0), (0, 1))
 assert later.time == 8
-assert later.as_array().tolist() == [0, 1, 1, 1, 0]
-assert initial[(1,)] == 0
-assert later.spacetime_values()[(8, 1)] == 1
+assert later.as_array().tolist() == [[0, 1, 1, 1, 0]]
+assert initial[7, 1] == 0 and later[8, 1] == 1
 ```
 
-Space axes begin with `"t"`. The Neighborhood offsets have one component
-per spatial axis. A `Fixed(value)` boundary supplies one exterior value.
-`Periodic()` wraps around the box, `Reflective()` mirrors across the edge
-cell and `Clamp()` repeats that cell. On a row `[a, b, c, d]`, a read at
-`-1` returns `d`, `b` and `a` respectively. The default boundary for
-`spaces.cartesian` and `spaces.relational` is `None`, so an exterior read
-raises `KeyError`.
+Each offset starts with a time displacement `dt <= 0`. A zero reads the
+newest time. The other components displace the spatial position. For
+dense Cartesian execution,
 
-## Choose an initial State
+```text
+len(offset) == len(space.axes) == space.ndim == state.values.ndim
+```
 
-`State(time, shape, values, relations=...)` holds a complete immutable slice.
-Time appears once in `state.time`. Use spatial tuples to index a State.
-`state.spacetime_values()` adds time to each key when needed.
+Boundaries apply only to space. `Fixed(value)` supplies a constant,
+`Periodic()` wraps, `Reflective()` mirrors across the edge and `Clamp()`
+repeats the edge cell. The default boundary for `spaces.cartesian` and
+`spaces.relational` is `None`, which raises `KeyError` on exterior reads.
 
-The [seed builders](API/SEEDS.md) return States at `time=0` by default.
-Changing the starting time, pattern or width leaves the program reusable.
+## Advance and resume a history
 
-- `seeds.dense` builds a dense State from rectangular values or an array.
-  `seeds.from_array` preserves a NumPy array's shape and dtype. Both store
-  a read-only `np.ndarray`, available through `state.as_array()`.
-- `seeds.relational` builds a State with ordered addresses and named
-  relations. Its values are an immutable spatial mapping, available through
-  `state.as_mapping()`.
+`program.history` gives the exact number of time slices required to step.
+[Dense seeds](API/SEEDS.md) take rectangular lists, tuples or NumPy arrays
+of shape `(T, *spatial)`, oldest first. A system with no spatial axes has
+shape `(T,)`. Here the Rule reads the current value first and the previous
+value second.
 
-For a relational Space, a callable Neighborhood receives the spatial source
-and the current State. Here each address copies its single neighbor's value.
+```python
+from ca import SimpleProgram, evolve, neighborhoods, rollout, seeds, spaces
+
+program = SimpleProgram(
+    space=spaces.cartesian(("t",)),
+    alphabet=range(97),
+    neighborhood=neighborhoods.lags(0, -1),
+    rule=lambda observed: sum(observed) % 97,
+)
+initial = seeds.dense([2, 3], start_time=-1)
+stream = evolve(program, initial)
+assert program.history == 2
+assert next(stream) is initial
+assert next(stream).values.tolist() == [3, 5]
+assert next(stream).values.tolist() == [5, 8]
+
+episode = rollout(program, initial, limit=2)
+assert len(episode) == program.history + 2
+assert episode.data.times == range(-1, 3)
+assert episode[-1,] == 2
+resumed = rollout(program, episode[-2:], limit=1)
+assert resumed.to_array().tolist() == [5, 8, 13]
+```
+
+`step` slides the window by one time slice. `evolve` yields successive
+windows on demand. `rollout` records the initial history and each new
+slice once. To continue any run, use `episode[-program.history:]`.
+
+## Use a graph
+
+`seeds.relational` takes values keyed by `(t, vertex)` and named relations.
+Every time has the same vertices. Here each vertex copies its neighbor.
 
 ```python
 from ca import SimpleProgram, neighborhoods, seeds, spaces, step
 
 initial = seeds.relational(
-    values={"a": 1, "b": 0},
+    values={(4, "a"): 1, (4, "b"): 0},
     relations={"adjacent": {"a": ("b",), "b": ("a",)}},
 )
 program = SimpleProgram(
@@ -116,54 +138,30 @@ program = SimpleProgram(
     neighborhood=neighborhoods.adjacent,
     rule=lambda observed: observed[0],
 )
-assert step(program, initial).as_mapping() == {("a",): 0, ("b",): 1}
+assert step(program, initial).as_mapping() == {(5, "a"): 0, (5, "b"): 1}
 ```
 
-## Advance or resume
-
-`step` constructs one complete successor without changing the source.
-`evolve` validates immediately, yields the initial State first and computes
-successors on demand. `rollout` records a finite run. Any compatible State
-can start another run.
-
-```python
-from ca import evolve, rollout
-from ca.catalog.automata import elementary_ca
-
-program = elementary_ca.program(30)
-initial = elementary_ca.centered_seed(11)
-stream = evolve(program, initial)
-assert next(stream) is initial
-second = next(stream)
-
-episode = rollout(program, second, limit=3)
-assert [state.time for state in episode.states] == [1, 2, 3, 4]
-resumed = rollout(episode.program, episode.states[-1], limit=2)
-assert resumed.states[-1].time == 6
-```
+A callable Neighborhood receives `(source, state)` with the full spacetime
+source. Set its `.history` to read earlier times.
 
 ## Execution backends
 
 `step`, `evolve` and `rollout` accept a keyword-only `backend`.
 
-- `"auto"` uses NumPy for dense Cartesian States with a fixed tuple of integer
-  offsets and a boundary of `Fixed(value)`, `Periodic()`, `Reflective()`,
-  `Clamp()` or `None`. It falls back to Python for custom normalizers and
-  other ineligible inputs.
+- `"auto"` uses NumPy for dense Cartesian States with integer offsets and
+  built-in boundaries. It falls back to Python for custom normalizers,
+  callable Neighborhoods and other ineligible inputs.
 - `"numpy"` requires those conditions and raises `ValueError` otherwise.
-- `"python"` resolves each spatial address and calls the scalar Rule.
+- `"python"` resolves each read and calls the scalar Rule.
 
-NumPy gathers the reads for the whole grid. It uses a Rule's vectorized
-hook when available and otherwise calls the scalar Rule per cell.
+NumPy gathers all reads in offset order. It uses a Rule's vectorized hook
+when available and otherwise calls the scalar Rule per cell.
 `rules.lookup_table` and `elementary_ca.rule` provide both forms.
-
-For a NumPy rollout of at least two steps with one non-object dtype,
-each State views a slice of the same contiguous read-only array of shape
-`(limit + 1, *shape)`. `episode.to_array()` returns that array in O(1)
-time. Without shared storage it stacks the Cartesian slices.
+Dense `episode.to_array()` returns the stored read-only array directly.
+Time slices share its storage.
 
 ## Documentation
 
 See [api.md](api.md) for the concise contract and [API/README.md](API/README.md)
-for the reference, including [States](API/STATES.md),
-[execution](API/EPISODE.md) and [catalog presets](API/PRESET.md).
+for the reference, including [execution](API/EPISODE.md) and
+[catalog presets](API/PRESET.md).

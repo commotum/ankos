@@ -11,10 +11,10 @@ NEIGHBORHOODS -> NEIGHBORHOOD
 RULES         -> RULE
 
 SPACE + ALPHABET + NEIGHBORHOOD + RULE -> SIMPLEPROGRAM
-SEEDS                                  -> STATE (initial time, usually t=0)
-step(SIMPLEPROGRAM, STATE)             -> STATE (time + 1)
+SEEDS                                  -> STATE with H time slices
+step(SIMPLEPROGRAM, STATE)             -> STATE shifted by one slice
 evolve(SIMPLEPROGRAM, STATE)           -> lazy Iterator[STATE]
-rollout(SIMPLEPROGRAM, STATE, limit)   -> EPISODE(program, states)
+rollout(SIMPLEPROGRAM, STATE, limit)   -> EPISODE(program, data)
 ```
 
 ## Reference
@@ -23,12 +23,12 @@ rollout(SIMPLEPROGRAM, STATE, limit)   -> EPISODE(program, states)
 | --- | --- |
 | [Spaces](SPACES.md) | Axes, spatial support and typed boundaries |
 | [Alphabets](ALPHABETS.md) | Membership checks and finite symbol order |
-| [Neighborhoods](NEIGHBORHOODS.md) | Spatial offsets and callable address selection |
+| [Neighborhoods](NEIGHBORHOODS.md) | Spacetime offsets, history and callable address selection |
 | [Rules](RULES.md) | Scalar transitions, lookup tables and vectorized hooks |
-| [SimpleProgram](SIMPLEPROGRAM.md) | Four reusable dynamics values |
-| [States](STATES.md) | Explicit time, immutable storage and conversions |
+| [SimpleProgram](SIMPLEPROGRAM.md) | Four reusable dynamics values and required history |
+| [States](STATES.md) | Immutable spacetime blocks, indexing and conversions |
 | [Seeds](SEEDS.md) | Dense and relational initial State builders |
-| [Episode](EPISODE.md) | Execution, backends, consecutive States and shared arrays |
+| [Episode](EPISODE.md) | Execution, backends, timeline storage and resumption |
 | [Presets](PRESET.md) | Catalog sources and elementary cellular automata |
 
 ## Package layers
