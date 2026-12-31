@@ -143,7 +143,10 @@ def test_square_edges_and_corners(
     square = seeds.dense(np.arange(9).reshape(1, 3, 3))
     space = spaces.cartesian(("t", "y", "x"), boundary=boundary)
     addresses = ((-1, 0), (0, -1), (-1, -1), (3, 3))
-    assert tuple(spaces.read(space, square, (0, *point)) for point in addresses) == expected
+    assert (
+        tuple(spaces.read(space, square, (0, *point)) for point in addresses)
+        == expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -160,7 +163,9 @@ def test_cube_faces_edges_and_corners(
     cube = seeds.dense(np.arange(27).reshape(1, 3, 3, 3))
     space = spaces.cartesian(("t", "z", "y", "x"), boundary=boundary)
     addresses = ((-1, 0, 0), (-1, -1, 0), (-1, -1, -1), (3, 3, 3))
-    assert tuple(spaces.read(space, cube, (0, *point)) for point in addresses) == expected
+    assert (
+        tuple(spaces.read(space, cube, (0, *point)) for point in addresses) == expected
+    )
 
 
 def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
@@ -191,7 +196,9 @@ def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
             spaces.read(invalid, state, (7, 3))
 
 
-@pytest.mark.parametrize("boundary", [None, Fixed(0), Periodic(), Reflective(), Clamp()])
+@pytest.mark.parametrize(
+    "boundary", [None, Fixed(0), Periodic(), Reflective(), Clamp()]
+)
 def test_time_is_validated_before_spatial_boundaries(boundary):
     state = seeds.dense([[1, 0], [0, 1]], start_time=-1)
     space = spaces.cartesian(("t", "x"), boundary=boundary)
@@ -203,7 +210,9 @@ def test_time_is_validated_before_spatial_boundaries(boundary):
         with pytest.raises(ValueError, match="integer"):
             spaces.read(space, state, (t, -1))
     if boundary is not None:
-        assert spaces.read(space, state, (-1, -1)) == spaces.read(space, state[:1], (-1, -1))
+        assert spaces.read(space, state, (-1, -1)) == spaces.read(
+            space, state[:1], (-1, -1)
+        )
 
 
 def test_relational_rollout_preserves_ordered_adjacency_and_can_resume() -> None:
@@ -244,7 +253,9 @@ def test_relational_rollout_preserves_ordered_adjacency_and_can_resume() -> None
 
 def test_scalar_cartesian_states_have_one_empty_spatial_coordinate() -> None:
     space = Space(axes=("t",), boundary=None, coordinates=spaces.box_coordinates)
-    program = SimpleProgram(space, (0, 1), ((0,),), lambda observed: int(not observed[0]))
+    program = SimpleProgram(
+        space, (0, 1), ((0,),), lambda observed: int(not observed[0])
+    )
     initial = State(0, np.array([1]))
 
     assert seeds.dense([1]) == initial

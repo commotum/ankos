@@ -277,7 +277,9 @@ def test_lookup_table_validation_and_singleton_alphabet():
             rules.lookup_table("bad", [0] * length, alphabet)
     rule = rules.lookup_table("singleton", ["a"], ("a",))
     assert rule(()) == rule(("a", "a", "a")) == "a"
-    program = SimpleProgram(spaces.cartesian(("t", "x")), ("a",), ((0, 0), (0, 0)), rule)
+    program = SimpleProgram(
+        spaces.cartesian(("t", "x")), ("a",), ((0, 0), (0, 0)), rule
+    )
     _parity(program, seeds.dense([["a", "a"]]))
     binary = rules.lookup_table("binary", (1, 0), (0, 1))
     for obs in ((0, 0), (-1,), (2,)):
@@ -454,7 +456,9 @@ def test_numeric_episodes_share_one_read_only_buffer(shape, boundary, backend):
     rule = rules.lookup_table("invert", (1, 0), (0, 1))
     offset = (0,) * len(shape) if boundary is None else (-1,) * len(shape)
     program = SimpleProgram(space, (0, 1), ((0, *offset),), rule)
-    initial = seeds.dense(np.zeros((1, *shape), dtype=np.int64), start_time=8, relations={"k": [0]})
+    initial = seeds.dense(
+        np.zeros((1, *shape), dtype=np.int64), start_time=8, relations={"k": [0]}
+    )
     episode = rollout(program, initial, 4, backend=backend)
     buffer = episode.to_array()
     assert buffer is episode.to_array()
@@ -634,3 +638,30 @@ def test_mutating_vectorized_hooks_cannot_edit_history_or_retained_rows(offsets)
         assert not np.shares_memory(array, initial.values)
     assert initial.values.tolist() == values
     assert episode[: program.history] == initial
+
+
+def test_mid_run_widening_detaches_reused_results_without_replaying_history():
+    seen = []
+    scratch = np.empty((), dtype=np.int64)
+
+    def add(neighbors):
+        current, previous = map(int, neighbors)
+        seen.append((current, previous))
+        total = current + previous
+        if total < 128:
+            return np.array(total, dtype=np.int8)
+        scratch[()] = total
+        return scratch
+
+    program = SimpleProgram(
+        spaces.cartesian(("t",)),
+        range(1000),
+        neighborhoods.lags(0, -1),
+        Rule("sum", sum, vectorized=add),
+    )
+    initial = seeds.dense(np.array([21, 34], dtype=np.int8), start_time=-1)
+    episode = _parity(program, initial, 6)
+    scratch[()] = 0
+    assert seen == [(34, 21), (55, 34), (89, 55), (144, 89), (233, 144), (377, 233)]
+    assert episode.values.tolist() == [21, 34, 55, 89, 144, 233, 377, 610]
+    assert episode.values.dtype == np.int64

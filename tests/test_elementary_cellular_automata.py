@@ -28,10 +28,7 @@ def test_rule_30_uses_wolfram_left_self_right_numbering() -> None:
         (0, 0, 0): 0,
     }
 
-    assert {
-        pattern: rule_30(pattern)
-        for pattern in expected
-    } == expected
+    assert {pattern: rule_30(pattern) for pattern in expected} == expected
     assert eca.ALPHABET == (0, 1)
     assert eca.NEIGHBORHOOD == ((0, -1), (0, 0), (0, 1))
     assert eca.rule(30) == rule_30

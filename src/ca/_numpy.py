@@ -16,8 +16,10 @@ from .core.states import (
     _cell_array,
     _frames,
     _freeze_array,
+    _is_int,
     _shift_window,
     _stack_arrays,
+    _stack_dtype,
     _unwrap,
 )
 from .simpleprograms import SimpleProgram
@@ -43,11 +45,7 @@ def numpy_ineligibility_reason(program: SimpleProgram, state: State) -> str | No
         return "a dense State is required"
     if not isinstance(program.neighborhood, tuple):
         return "the Neighborhood must be a tuple of offsets"
-    if any(
-        isinstance(delta, bool) or not isinstance(delta, int)
-        for offset in program.neighborhood
-        for delta in offset
-    ):
+    if any(not _is_int(delta) for offset in program.neighborhood for delta in offset):
         return "Neighborhood offsets must contain integers"
     boundary = program.space.boundary
     if isinstance(boundary, Periodic) and boundary.normalize is not spaces.box_wrap:
@@ -185,21 +183,24 @@ def gather_neighbors(
     if not any(map(any, spatial)):
         indices = [-1 + offset[0] for offset in offsets]
         return window[indices].copy()
-    if all(offset[0] == 0 for offset in offsets):
-        return _spatial_neighbors(window[-1], spatial, boundary)
+    dt = offsets[0][0]
+    if all(offset[0] == dt for offset in offsets):
+        return _spatial_neighbors(window[-1 + dt], spatial, boundary)
 
     groups: dict[int, list[int]] = {}
     for i, offset in enumerate(offsets):
         groups.setdefault(offset[0], []).append(i)
-    reads: dict[int, np.ndarray] = {}
-    for dt, indices in groups.items():
-        displacements = tuple(spatial[i] for i in indices)
-        group = _spatial_neighbors(window[-1 + dt], displacements, boundary)
-        reads.update(zip(indices, group))
-
-    # Fixed padding can promote just one group. The stack owns fresh storage.
-    neighbors = _stack_arrays([reads[i] for i in range(len(offsets))])
-    neighbors.setflags(write=True)
+    # Fixed padding can promote just one group. Choose the dtype across
+    # all groups before scattering the reads back into their original order.
+    reads = [
+        _spatial_neighbors(
+            window[-1 + dt], tuple(spatial[i] for i in indices), boundary
+        )
+        for dt, indices in groups.items()
+    ]
+    neighbors = np.empty((len(offsets), *window.shape[1:]), dtype=_stack_dtype(reads))
+    for indices, group in zip(groups.values(), reads):
+        neighbors[indices] = group
     return neighbors
 
 
@@ -290,4 +291,6 @@ def rollout_numpy(program: SimpleProgram, initial: State, limit: int) -> Episode
         buffer = _stack_arrays(frames)
     else:
         buffer.setflags(write=False)
-    return Episode(program, State(initial.start_time, buffer, relations=initial.relations))
+    return Episode(
+        program, State(initial.start_time, buffer, relations=initial.relations)
+    )

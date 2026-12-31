@@ -99,8 +99,12 @@ and Alphabet membership. `step` drops the oldest slice and appends one at
 ```python
 from ca import SimpleProgram, neighborhoods, rollout, seeds, spaces
 
-program = SimpleProgram(spaces.cartesian(("t",)), range(97),
-                        neighborhoods.lags(0, -1), lambda obs: sum(obs) % 97)
+program = SimpleProgram(
+    spaces.cartesian(("t",)),
+    range(97),
+    neighborhoods.lags(0, -1),
+    lambda observed: sum(observed) % 97,
+)
 initial = seeds.dense([2, 3], start_time=-1)
 episode = rollout(program, initial, 2)
 

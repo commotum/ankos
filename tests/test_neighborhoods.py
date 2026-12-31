@@ -121,9 +121,7 @@ def test_relation_neighborhood_requires_a_complete_relation() -> None:
 
 
 def test_relation_neighborhood_rejects_targets_outside_realized_support() -> None:
-    state = _relational_state(
-        {"a": ["b"], "b": ["c", "missing"], "c": ["b"]}
-    )
+    state = _relational_state({"a": ["b"], "b": ["c", "missing"], "c": ["b"]})
     edge = neighborhoods.relation("edge")
     for vertex in ("a", "b"):
         with pytest.raises(ValueError, match="outside State support"):

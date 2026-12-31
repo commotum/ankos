@@ -114,7 +114,9 @@ def ball(
 ) -> tuple[Coordinate, ...]:
     """Return a spatial lattice ball at relative time dt."""
 
-    return _lattice(spatial_ndim, radius, dt, selector.within_radius(radius, metric=metric))
+    return _lattice(
+        spatial_ndim, radius, dt, selector.within_radius(radius, metric=metric)
+    )
 
 
 def shell(

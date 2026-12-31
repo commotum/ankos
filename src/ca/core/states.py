@@ -131,30 +131,36 @@ def _cell_array(
     return array.reshape(shape)
 
 
-def _stack_arrays(frames: Sequence[np.ndarray]) -> np.ndarray:
-    """Stack spatial frames without rounding integers or coercing symbols."""
+def _stack_dtype(frames: Sequence[np.ndarray]) -> np.dtype:
+    """Choose a common dtype without rounding integers or coercing symbols."""
 
     dtypes = {frame.dtype for frame in frames}
     if len(dtypes) == 1:
+        return dtypes.pop()
+    kinds = {dtype.kind for dtype in dtypes}
+    if not kinds <= set("iufc") and kinds not in ({"U"}, {"S"}):
+        return np.dtype(object)
+
+    dtype = np.result_type(*dtypes)
+    if dtype.kind in "fc" and kinds.intersection("iu"):
+        # NumPy promotes int64 and uint64 together to float64.
+        if {"i", "u"} <= kinds:
+            return np.dtype(object)
+        for frame in frames:
+            if frame.dtype.kind in "iu" and frame.dtype.itemsize >= 8:
+                if frame.max().item() > 2**53 or frame.min().item() < -(2**53):
+                    return np.dtype(object)
+    return dtype
+
+
+def _stack_arrays(frames: Sequence[np.ndarray]) -> np.ndarray:
+    """Pack spatial frames in order into a read-only spacetime block."""
+
+    first = frames[0].dtype
+    if all(frame.dtype == first for frame in frames):
         array = np.stack(frames)
     else:
-        kinds = {dtype.kind for dtype in dtypes}
-        if not kinds <= set("iufc"):
-            dtype = np.dtype(object)
-        else:
-            dtype = np.result_type(*dtypes)
-            # NumPy promotes int64 and uint64 together to float64.
-            if dtype.kind in "fc" and (
-                {"i", "u"} <= kinds
-                or any(
-                    frame.dtype.kind in "iu" and (
-                        frame.max().item() > 2**53 or frame.min().item() < -(2**53)
-                    )
-                    for frame in frames
-                )
-            ):
-                dtype = np.dtype(object)
-        array = np.stack(frames, dtype=dtype)
+        array = np.stack(frames, dtype=_stack_dtype(frames))
     array.setflags(write=False)
     return array
 
@@ -169,7 +175,11 @@ def _shift_window(window: np.ndarray, frame: np.ndarray) -> np.ndarray:
 
     if len(window) == 1:
         return frame[np.newaxis]
-    return _stack_arrays([*_frames(window[1:]), frame])
+    if window.dtype != frame.dtype:
+        return _stack_arrays([*_frames(window[1:]), frame])
+    array = np.concatenate((window[1:], frame[np.newaxis]), dtype=window.dtype)
+    array.setflags(write=False)
+    return array
 
 
 def _mapping_support(
@@ -290,7 +300,11 @@ class State:
         return (len(self), len(self.support))
 
     def __contains__(self, coordinate: object) -> bool:
-        if not isinstance(coordinate, tuple) or not coordinate or not _is_int(coordinate[0]):
+        if (
+            not isinstance(coordinate, tuple)
+            or not coordinate
+            or not _is_int(coordinate[0])
+        ):
             return False
         if isinstance(self.values, np.ndarray):
             return (
@@ -301,7 +315,10 @@ class State:
                     for index, size in zip(coordinate[1:], self.values.shape[1:])
                 )
             )
-        return coordinate in self.values
+        try:
+            return coordinate in self.values
+        except TypeError:
+            return False  # An unhashable address cannot be a mapping key.
 
     @overload
     def __getitem__(self, key: slice) -> State: ...
@@ -338,7 +355,9 @@ class State:
             return self.values
         shape = _spatial_box_shape(self)
         coordinates = product(self.times, *map(range, shape))
-        return _cell_array([self.values[key] for key in coordinates], (len(self), *shape))
+        return _cell_array(
+            [self.values[key] for key in coordinates], (len(self), *shape)
+        )
 
     def as_mapping(self) -> Mapping[Coordinate, object]:
         """Return the values keyed by absolute spacetime coordinate."""

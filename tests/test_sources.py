@@ -74,9 +74,7 @@ def test_plain_sources_yield_fully_selected_values() -> None:
 def test_initial_state_compatibility_is_decided_at_rollout() -> None:
     programs = tuple(programs_source())
     seeds = tuple(seeds_source())
-    binary_program = next(
-        program for program in programs if program.alphabet == (0, 1)
-    )
+    binary_program = next(program for program in programs if program.alphabet == (0, 1))
 
     compatible = rollout(binary_program, seeds[0], 1)
     assert len(compatible) == 2

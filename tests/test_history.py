@@ -98,7 +98,7 @@ def test_lagcounts_maps_all_ten_bit_histories_to_the_128_band_contexts():
 
 
 def test_lagcounts_stream_and_restart_use_the_last_ten_values():
-    table = tuple(((i * 91) ^ (i >> 3)) & 1 for i in range(128))
+    table = tuple((i * 91).bit_count() % 2 for i in range(128))
     program = _lagcounts_program(table)
     initial = seeds.dense([0, 1, 1, 0, 1, 0, 0, 1, 1, 1])
     python = _check_windows(program, initial, 35, "python")
@@ -156,7 +156,9 @@ def _reversible_vectorized(neighbors, rule):
     return rule.vectorized(neighbors[:3], *rule.parameters) ^ neighbors[3]
 
 
-@pytest.mark.parametrize("boundary", [Fixed(0), Fixed(1), Periodic(), Reflective(), Clamp()])
+@pytest.mark.parametrize(
+    "boundary", [Fixed(0), Fixed(1), Periodic(), Reflective(), Clamp()]
+)
 def test_second_order_eca_recovers_previous_row_and_resumes(boundary):
     space = spaces.cartesian(("t", "x"), boundary=boundary)
     program = SimpleProgram(
@@ -214,3 +216,22 @@ def test_graph_neighborhoods_read_the_selected_time_and_preserve_vertex_order(hi
         assert episode[t, "a"] == episode[t - history, "b"]
         assert episode[t, "b"] == episode[t - history, "c"]
         assert episode[t, "c"] == episode[t - history, "a"]
+
+
+def test_mapped_cartesian_history_compares_by_coordinates_and_resumes():
+    program = SimpleProgram(
+        spaces.cartesian(("t", "y", "x"), boundary=Periodic()),
+        range(100),
+        ((-1, 1, 0), (0, 0, 1)),
+        max,
+    )
+    dense = seeds.dense(np.arange(12).reshape(2, 2, 3), start_time=-1)
+    mapped = State(
+        -1, dense.as_mapping(), tuple(reversed(spaces.box_coordinates(dense)))
+    )
+    episode = _check_windows(program, mapped, 4, "auto")
+    assert episode == rollout(program, dense, 4, backend="numpy")
+    assert episode.data.support == mapped.support
+    assert episode.shape == (6, 6)
+    assert episode.to_array().shape == (6, 2, 3)
+    assert not episode.to_array().flags.writeable

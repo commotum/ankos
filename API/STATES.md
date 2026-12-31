@@ -65,7 +65,8 @@ relations.
 a read-only array in Cartesian order. The spatial coordinates must cover a
 complete zero-based box, or it raises `ValueError`. `state.as_mapping()`
 returns the backing mapping directly or builds a read-only mapping from a
-dense array. Both use the same absolute times for coordinate lookup.
+dense array. Array row zero corresponds to the absolute time
+`state.start_time` in the mapping.
 
 ```python
 from ca import State, seeds

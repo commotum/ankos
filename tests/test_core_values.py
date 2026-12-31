@@ -178,7 +178,18 @@ def test_dense_state_rejects_negative_out_of_bounds_and_invalid_indices() -> Non
     state = seeds.dense([[0, 1], [2, 3]])
     assert (1, 0) in state
     assert state[(1, 0)] == 2
-    for coordinate in ((), (True, 0), (1.0, 0), (-1, 0), (0, -1), (2, 1), (1, 2), (0,), (0, True), (0, 1.0)):
+    for coordinate in (
+        (),
+        (True, 0),
+        (1.0, 0),
+        (-1, 0),
+        (0, -1),
+        (2, 1),
+        (1, 2),
+        (0,),
+        (0, True),
+        (0, 1.0),
+    ):
         assert coordinate not in state
         with pytest.raises(KeyError):
             state[coordinate]

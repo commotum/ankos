@@ -84,7 +84,8 @@ class Episode:
 def _support(space: Space, state: State) -> set[Coordinate]:
     spatial = tuple(space.coordinates(state))
     if any(
-        not isinstance(item, tuple) or len(item) != space.spatial_ndim for item in spatial
+        not isinstance(item, tuple) or len(item) != space.spatial_ndim
+        for item in spatial
     ):
         raise ValueError("realized coordinates do not match Space axes")
     expected = set(spatial)
@@ -118,7 +119,9 @@ def validate_state(program: SimpleProgram, state: State) -> None:
     # State guarantees this support at every time. A custom enumerator must
     # agree on the entire window and on each slice viewed in isolation.
     expected = _support(space, state)
-    actual = set(state.support if state.support is not None else spaces.box_coordinates(state))
+    actual = set(
+        state.support if state.support is not None else spaces.box_coordinates(state)
+    )
     if actual != expected:
         raise ValueError(
             "State must cover the complete realized Space support "
@@ -156,7 +159,9 @@ def _step_python(program: SimpleProgram, state: State) -> State:
         window = state.as_array()
         frame = _cell_array(cells, window.shape[1:], dtype=window.dtype)
         return State(
-            state.start_time + 1, _shift_window(window, frame), relations=state.relations
+            state.start_time + 1,
+            _shift_window(window, frame),
+            relations=state.relations,
         )
 
     values = {
@@ -167,7 +172,9 @@ def _step_python(program: SimpleProgram, state: State) -> State:
     values.update(
         ((state.time + 1, *point), value) for point, value in zip(coordinates, cells)
     )
-    return State(state.start_time + 1, values, state.support or coordinates, state.relations)
+    return State(
+        state.start_time + 1, values, state.support or coordinates, state.relations
+    )
 
 
 _Step = Callable[[SimpleProgram, State], State]
@@ -227,7 +234,9 @@ def rollout(
             state = advance(program, state)
             # Retain only the new frame, not its entire history window.
             frames.append(state.as_array()[-1, ...].copy())
-        data = State(initial.start_time, _stack_arrays(frames), relations=initial.relations)
+        data = State(
+            initial.start_time, _stack_arrays(frames), relations=initial.relations
+        )
     else:
         values = dict(initial.as_mapping())
         for _ in range(limit):
