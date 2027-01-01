@@ -9,7 +9,7 @@ from math import ceil
 from typing import ClassVar
 
 from ..utils import selector
-from .spaces import relation_coordinates
+from .spaces import _validate_spatial_ndim, relation_coordinates
 from .states import Coordinate, State, _is_int
 
 
@@ -89,11 +89,6 @@ def relation(name: str) -> _Relation:
 
 
 adjacent = relation("adjacent")
-
-
-def _validate_spatial_ndim(spatial_ndim: int) -> None:
-    if not _is_int(spatial_ndim) or spatial_ndim < 0:
-        raise ValueError("spatial_ndim must be a nonnegative integer")
 
 
 def _validate_dt(dt: object) -> None:

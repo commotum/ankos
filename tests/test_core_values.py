@@ -33,7 +33,7 @@ def _identity_rule(observed: tuple[object, ...]) -> object:
 def _program() -> SimpleProgram:
     return SimpleProgram(
         space=spaces.cartesian(
-            axes=("t", "x"),
+            spatial_ndim=1,
             boundary=spaces.constant(0),
         ),
         alphabet=(0, 1),
@@ -433,7 +433,7 @@ def test_box_support_requires_python_integer_keys_on_every_slice(address):
         with pytest.raises(KeyError):
             state[0, address]
         for boundary in (None, Constant(0), Wrap(), Edge(), Reflect(), Symmetric()):
-            space = spaces.cartesian(("t", "x"), boundary=boundary)
+            space = spaces.cartesian(1, boundary=boundary)
             with pytest.raises(TypeError, match="integers"):
                 spaces.read(space, state, (0, address))
             with pytest.raises(KeyError, match="history"):
@@ -566,15 +566,44 @@ def test_program_rejects_incomplete_support_and_invalid_values() -> None:
         validate_state(program, seeds.dense([1]))
 
 
-def test_space_rank_and_axis_names() -> None:
-    for axes in ((), ("x",), ("t", "x", "x")):
-        with pytest.raises(ValueError):
-            spaces.cartesian(axes)
-    for axes in (("t",), ("t", "x", "v")):
-        with pytest.raises(ValueError, match="vertex axis"):
-            spaces.relational(axes)
-    space = spaces.cartesian(("t", "z", "y", "x"))
-    assert space.ndim == 4 and space.spatial_ndim == 3
+@pytest.mark.parametrize(
+    "invalid", [-1, True, False, 1.0, np.int64(2), None, ("t", "x")]
+)
+def test_space_rejects_invalid_spatial_rank(invalid) -> None:
+    with pytest.raises(ValueError, match="spatial_ndim"):
+        spaces.cartesian(invalid)
+
+
+def test_space_takes_spatial_rank_without_axis_labels() -> None:
+    assert [field.name for field in fields(spaces.Space)] == [
+        "spatial_ndim",
+        "boundary",
+        "coordinates",
+    ]
+    with pytest.raises(TypeError, match="axes"):
+        spaces.cartesian(axes=("t", "x"))  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        spaces.relational(("t", "v"))  # type: ignore[call-arg]
+
+    for rank in (0, 1, 2, 3, 6):
+        space = spaces.cartesian(spatial_ndim=rank)
+        assert space == spaces.Space(rank, None, spaces.box_coordinates)
+        assert space.spatial_ndim == rank
+        assert space.ndim == rank + 1
+        state = seeds.dense(np.zeros((1,) * space.ndim, dtype=int))
+        assert space.coordinates(state) == ((0,) * rank,)
+        assert spaces.read(space, state, (0,) * space.ndim) == 0
+
+
+def test_relational_space_uses_one_ordered_vertex_component() -> None:
+    vertices = spaces.relational()
+    line = spaces.cartesian(1)
+    assert vertices.spatial_ndim == line.spatial_ndim == 1
+    assert vertices != line
+    state = seeds.relational({(4, "b"): 1, (4, "a"): 0})
+    assert vertices.coordinates(state) == (("b",), ("a",))
+    with pytest.raises(ValueError, match="vertex component"):
+        spaces.Space(2, None, spaces.relation_coordinates)
     with pytest.raises(ValueError):
         spaces.relation_coordinates(seeds.dense([[0, 1]]))
     with pytest.raises(ValueError):
@@ -586,10 +615,10 @@ def test_boundary_types_and_constant_alphabet_validation() -> None:
     assert Boundary == Constant | Wrap | Edge | Reflect | Symmetric | None
     assert spaces.constant(1) == Constant(1)
     with pytest.raises(TypeError, match="boundary"):
-        spaces.cartesian(("t", "x"), boundary=("constant", 0))  # type: ignore[arg-type]
+        spaces.cartesian(1, boundary=("constant", 0))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="constant boundary"):
         SimpleProgram(
-            space=spaces.cartesian(("t", "x"), boundary=Constant(2)),
+            space=spaces.cartesian(1, boundary=Constant(2)),
             alphabet=(0, 1),
             neighborhood=((0, 0),),
             rule=_identity_rule,
@@ -628,7 +657,7 @@ def test_boundary_helpers_and_box_normalizers(kind, helper, normalize):
     "boundary", [Constant(0), Wrap(), Edge(), Reflect(), Symmetric()]
 )
 def test_boundary_survives_pickle(boundary: Boundary) -> None:
-    space = spaces.cartesian(("t", "x"), boundary=boundary)
+    space = spaces.cartesian(1, boundary=boundary)
     program = SimpleProgram(space, (0, 1), ((0, -1),), _identity_rule)
     initial = seeds.dense([[0, 1, 0]])
     episode = rollout(program, initial, 3)
@@ -645,7 +674,7 @@ def test_program_rejects_neighborhood_offsets_with_wrong_rank(offset):
     with pytest.raises(ValueError, match="rank"):
         SimpleProgram(
             space=spaces.cartesian(
-                axes=("t", "x"),
+                spatial_ndim=1,
                 boundary=spaces.constant(0),
             ),
             alphabet=(0, 1),

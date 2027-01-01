@@ -45,7 +45,7 @@ from itertools import islice
 from ca import SimpleProgram, evolve, neighborhoods, rollout, seeds, spaces, step
 
 program = SimpleProgram(
-    spaces.cartesian(("t",)),
+    spaces.cartesian(0),
     range(97),
     neighborhoods.lags(0, -1),
     lambda observed: sum(observed) % 97,

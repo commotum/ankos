@@ -126,21 +126,23 @@ class Symmetric:
 Boundary = Constant | Wrap | Edge | Reflect | Symmetric | None
 
 
+def _validate_spatial_ndim(spatial_ndim: int) -> None:
+    if not _is_int(spatial_ndim) or spatial_ndim < 0:
+        raise ValueError("spatial_ndim must be a nonnegative integer")
+
+
 @dataclass(frozen=True)
 class Space:
-    """One definite coordinate-support and boundary law."""
+    """Spatial rank, boundary law and ordered addresses for a time slice."""
 
-    axes: tuple[str, ...]
+    spatial_ndim: int
     boundary: Boundary
     coordinates: Callable[[State], tuple[Coordinate, ...]]
 
     def __post_init__(self) -> None:
-        axes = tuple(self.axes)
-        object.__setattr__(self, "axes", axes)
-        if not axes or axes[0] != "t":
-            raise ValueError("Space axes must begin with explicit time axis 't'")
-        if len(set(axes)) != len(axes):
-            raise ValueError("Space axes must be unique")
+        _validate_spatial_ndim(self.spatial_ndim)
+        if self.coordinates is relation_coordinates and self.spatial_ndim != 1:
+            raise ValueError("relational Space requires one vertex component")
         if not isinstance(self.boundary, Boundary):
             raise TypeError(
                 "Space boundary must be Constant, Wrap, Edge, Reflect, Symmetric, or None"
@@ -150,11 +152,9 @@ class Space:
 
     @property
     def ndim(self) -> int:
-        return len(self.axes)
+        """Number of coordinate components, including the leading time."""
 
-    @property
-    def spatial_ndim(self) -> int:
-        return self.ndim - 1
+        return 1 + self.spatial_ndim
 
 
 def constant(value: object) -> Constant:
@@ -196,13 +196,13 @@ def symmetric(
 
 
 def cartesian(
-    axes: tuple[str, ...],
+    spatial_ndim: int,
     *,
     boundary: Boundary = None,
 ) -> Space:
-    """Return a Cartesian Space sized by each State."""
+    """Return an ordered Cartesian Space whose axis lengths come from each State."""
 
-    return Space(axes=axes, boundary=boundary, coordinates=box_coordinates)
+    return Space(spatial_ndim, boundary, box_coordinates)
 
 
 def relation_coordinates(state: State) -> tuple[Coordinate, ...]:
@@ -214,23 +214,17 @@ def relation_coordinates(state: State) -> tuple[Coordinate, ...]:
     return support
 
 
-def relational(
-    axes: tuple[str, ...] = ("t", "v"),
-    *,
-    boundary: Boundary = None,
-) -> Space:
-    """Return a Space over the ordered addresses in each State."""
+def relational(*, boundary: Boundary = None) -> Space:
+    """Return a Space with one vertex component in State support order."""
 
-    if len(axes) != 2:
-        raise ValueError("relational Space requires time and one vertex axis")
-    return Space(axes=axes, boundary=boundary, coordinates=relation_coordinates)
+    return Space(1, boundary, relation_coordinates)
 
 
 def read(space: Space, state: State, coordinate: Coordinate) -> object:
     """Check absolute time before applying a boundary to the spatial address."""
 
     if not isinstance(coordinate, tuple) or len(coordinate) != space.ndim:
-        raise ValueError("read coordinate does not match Space axes")
+        raise ValueError("read coordinate does not match Space rank")
     t = coordinate[0]
     if not _is_int(t):
         raise ValueError("read time must be an integer")
@@ -241,7 +235,7 @@ def read(space: Space, state: State, coordinate: Coordinate) -> object:
         if not all(map(_is_int, spatial)):
             raise TypeError("box addresses must contain integers")
         if len(_spatial_box_shape(state)) != space.spatial_ndim:
-            raise ValueError("State rank does not match Space axes")
+            raise ValueError("State rank does not match Space rank")
     if coordinate in state:
         return state[coordinate]
 

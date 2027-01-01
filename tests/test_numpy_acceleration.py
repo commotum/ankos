@@ -47,7 +47,7 @@ def _parity(program: SimpleProgram, initial: State, limit: int = 4) -> Episode:
 )
 @pytest.mark.parametrize("width", [1, 2, 7, 15])
 def test_all_elementary_rules(width, boundary):
-    space = spaces.cartesian(("t", "x"), boundary=boundary)
+    space = spaces.cartesian(1, boundary=boundary)
     initial = seeds.dense([([1, 0, 0, 0, 1, 0, 1, 1] * 2)[:width]])
     for program in eca.programs(spaces=(space,)):
         _parity(program, initial, 3)
@@ -59,7 +59,7 @@ def test_all_elementary_rules(width, boundary):
 )
 def test_scalar_rules_in_box_order(shape, boundary):
     rank = len(shape)
-    space = spaces.cartesian(("t", "z", "y", "x")[: rank + 1], boundary=boundary)
+    space = spaces.cartesian(rank, boundary=boundary)
     spatial = ((1, -1, 2)[:rank], (-1, 2, 0)[:rank], (0,) * rank)
     initial = seeds.dense(np.arange(24)[: int(np.prod(shape))].reshape(1, *shape) % 7)
     program = SimpleProgram(
@@ -72,7 +72,7 @@ def test_scalar_rules_in_box_order(shape, boundary):
 
 
 def test_strict_boundaries():
-    space = spaces.cartesian(("t", "x"))
+    space = spaces.cartesian(1)
     initial = seeds.dense([[1, 0]])
     center = SimpleProgram(space, (0, 1), ((0, 0),), lambda obs: obs[0])
     _parity(center, initial)
@@ -110,8 +110,7 @@ def test_gather_checks_every_time_before_spatial_reads(boundary, dt):
 def test_cartesian_reads_and_gathers_match_numpy_pad(shape, boundary, mode):
     grid = np.arange(1, np.prod(shape) + 1).reshape(shape)
     state = seeds.dense(grid[None], start_time=7)
-    axes = ("t", "z", "y", "x")[: grid.ndim + 1]
-    space = spaces.cartesian(axes, boundary=boundary)
+    space = spaces.cartesian(grid.ndim, boundary=boundary)
 
     # Cross several widths on every axis, including mixed-sign corners.
     pad = 13
@@ -153,7 +152,7 @@ def test_symmetric_indices_at_arbitrary_distance(size):
 )
 def test_offsets_larger_than_the_grid(boundary):
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=boundary),
+        spaces.cartesian(1, boundary=boundary),
         tuple(range(7)),
         tuple(
             (0, d)
@@ -172,7 +171,7 @@ def test_offsets_larger_than_the_grid(boundary):
 )
 def test_gather_matches_each_spatial_read(shape, boundary):
     rank = len(shape)
-    space = spaces.cartesian(("t", "w", "z", "y", "x")[: rank + 1], boundary=boundary)
+    space = spaces.cartesian(rank, boundary=boundary)
     # Each cell stores its own coordinate so every axis of a read is observable.
     initial = seeds.dense(_cell_array(list(np.ndindex(shape)), (1, *shape)))
     spatial = tuple(product((-1, 0, 1), repeat=rank)) + (
@@ -199,7 +198,7 @@ def test_empty_neighborhood(shape):
         assert observed == ()
         return 1
 
-    space = spaces.cartesian(("t", "y", "x")[: len(shape) + 1])
+    space = spaces.cartesian(len(shape))
     initial = seeds.dense(np.zeros((1, *shape), dtype=np.int64))
     assert gather_neighbors(initial.values, (), None).shape == (0, *shape)
     for rule in (constant, rules.lookup_table("one", [1], (0, 1))):
@@ -216,7 +215,7 @@ def test_constant_padding_preserves_exterior_values(value, dtype):
     assert neighbors.dtype == dtype
     assert neighbors.tolist() == [[value, 1, 0], [0, 0, value]]
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Constant(value)),
+        spaces.cartesian(1, boundary=Constant(value)),
         (0, 1, value),
         ((0, -1),),
         lambda obs: obs[0],
@@ -227,7 +226,7 @@ def test_constant_padding_preserves_exterior_values(value, dtype):
 
 def test_vectorized_constant_float_boundary():
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Constant(0.5)),
+        spaces.cartesian(1, boundary=Constant(0.5)),
         (0, 1, 0.5),
         ((0, -1),),
         Rule("shift", lambda obs: obs[0], vectorized=lambda neighbors: neighbors[0]),
@@ -251,7 +250,7 @@ def test_constant_mixed_categories_stay_distinct_for_every_lag(interior, exterio
 
 def test_mixed_integer_reads_stay_exact():
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Constant(-1)),
+        spaces.cartesian(1, boundary=Constant(-1)),
         lambda value: type(value) is int,
         ((0, -1),),
         lambda obs: obs[0] ^ 1,
@@ -266,7 +265,7 @@ def test_mixed_integer_reads_stay_exact():
 @pytest.mark.parametrize("start", [125, 127])
 def test_integer_widening_on_first_or_later_steps(start):
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         lambda x: type(x) is int,
         ((0, 0),),
         lambda obs: obs[0] + 1,
@@ -294,7 +293,7 @@ def test_vectorized_dtype_change_keeps_completed_steps_without_replaying():
         return neighbors[0] + (1 if neighbors[0, 0] < 2 else 0.25)
 
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         lambda value: True,
         ((0, 0),),
         Rule(
@@ -331,7 +330,7 @@ def test_restart_keeps_exact_categories_across_heterogeneous_frames(
 
     rule = Rule("cycle", advance, vectorized=vectorized)
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         lambda x: type(x) in cycle,
         ((0, 0), (1 - history, 0)),
         rule,
@@ -368,7 +367,7 @@ def test_narrow_float_and_complex_cells_widen_only_when_needed(
     backend, dtype, output, expected
 ):
     program = SimpleProgram(
-        spaces.cartesian(("t",)), lambda x: True, ((0,),), lambda observed: output
+        spaces.cartesian(0), lambda x: True, ((0,),), lambda observed: output
     )
     initial = seeds.dense(np.array([0], dtype=dtype))
     later = step(program, initial, backend=backend)
@@ -398,7 +397,7 @@ def test_tuple_cells_at_boundaries_and_pickle(boundary, left):
     initial = seeds.dense(_cell_array(cells, (1, 2)))
     assert initial.values.shape == (1, 2)
     assert initial.values.tolist() == [cells]
-    space = spaces.cartesian(("t", "x"), boundary=boundary)
+    space = spaces.cartesian(1, boundary=boundary)
     for rule in (lambda obs: obs[0], rules.lookup_table("shift", alphabet, alphabet)):
         episode = _parity(SimpleProgram(space, alphabet, ((0, -1),), rule), initial)
         assert episode.values[1].tolist() == [left, ("active", 0)]
@@ -422,7 +421,7 @@ def test_lookup_table_big_endian_indexing_and_pickle(alphabet):
     result = rule.vectorized(np.asarray(patterns).T, *rule.parameters)
     assert result.tolist() == table
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Wrap()),
+        spaces.cartesian(1, boundary=Wrap()),
         alphabet,
         eca.NEIGHBORHOOD,
         rule,
@@ -440,7 +439,7 @@ def test_lookup_table_validation_and_singleton_alphabet():
     rule = rules.lookup_table("singleton", ["a"], ("a",))
     assert rule(()) == rule(("a", "a", "a")) == "a"
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")), ("a",), ((0, 0), (0, 0)), rule
+        spaces.cartesian(1), ("a",), ((0, 0), (0, 0)), rule
     )
     _parity(program, seeds.dense([["a", "a"]]))
     binary = rules.lookup_table("binary", (1, 0), (0, 1))
@@ -494,7 +493,7 @@ def test_evolve_validates_once_and_advances_on_demand(backend):
         return value in (0, 1)
 
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Wrap()),
+        spaces.cartesian(1, boundary=Wrap()),
         accepts,
         eca.NEIGHBORHOOD,
         eca.rule(30),
@@ -519,7 +518,7 @@ def test_auto_calls_vectorized_hook_and_python_bypasses_it():
         return neighbors[0]
 
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         (0, 1),
         ((0, 0),),
         Rule("invert", lambda obs: 1 - obs[0], vectorized=invert),
@@ -543,7 +542,7 @@ def test_auto_calls_vectorized_hook_and_python_bypasses_it():
 )
 def test_invalid_vectorized_results_are_rejected(result, error, message):
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         (0, 1),
         ((0, 0),),
         Rule("broken", lambda obs: obs[0], vectorized=lambda neighbors: result),
@@ -565,7 +564,7 @@ def test_invalid_vectorized_results_are_rejected(result, error, message):
     ],
 )
 def test_custom_normalizers_require_python(boundary, reason):
-    space = spaces.cartesian(("t", "x"), boundary=boundary(lambda address, state: (2,)))
+    space = spaces.cartesian(1, boundary=boundary(lambda address, state: (2,)))
     program = SimpleProgram(space, (0, 1, 2, 3), ((0, -1),), lambda obs: obs[0])
     initial = seeds.dense([[0, 1, 2, 3]])
     assert numpy_ineligibility_reason(program, initial) == reason
@@ -581,7 +580,7 @@ def test_custom_normalizers_require_python(boundary, reason):
 
 
 def test_numpy_rejects_ineligible_inputs_and_auto_falls_back():
-    line = spaces.cartesian(("t", "x"), boundary=Constant(0))
+    line = spaces.cartesian(1, boundary=Constant(0))
     dense = seeds.dense([[1, 0]])
     mapped = State(0, dense.as_mapping())
     relational = seeds.relational({(0, "a"): 0, (0, "b"): 1}, {})
@@ -606,7 +605,7 @@ def test_numpy_rejects_ineligible_inputs_and_auto_falls_back():
 
 def test_fractional_offsets_cannot_be_resolved_as_constant_exterior_reads():
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Constant(0)), (0, 1), ((0, 0.5),), sum
+        spaces.cartesian(1, boundary=Constant(0)), (0, 1), ((0, 0.5),), sum
     )
     initial = seeds.dense([[0, 1]])
     for backend in ("auto", "python"):
@@ -626,7 +625,7 @@ def test_backend_validation_is_eager(operation, args):
 @pytest.mark.parametrize("boundary", [None, Wrap(), Edge(), Reflect(), Symmetric()])
 @pytest.mark.parametrize("backend", ["numpy", "auto"])
 def test_numeric_episodes_share_one_read_only_buffer(shape, boundary, backend):
-    space = spaces.cartesian(("t", "x", "y")[: len(shape) + 1], boundary=boundary)
+    space = spaces.cartesian(len(shape), boundary=boundary)
     rule = rules.lookup_table("invert", (1, 0), (0, 1))
     offset = (0,) * len(shape) if boundary is None else (-1,) * len(shape)
     program = SimpleProgram(space, (0, 1), ((0, *offset),), rule)
@@ -685,7 +684,7 @@ def test_as_array_preserves_order_of_noncontiguous_input():
 def test_short_rollouts_keep_the_seed_and_detach_hook_results():
     result = np.array([1, 0])
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         (0, 1),
         ((0, 0),),
         Rule("invert", lambda obs: 1 - obs[0], vectorized=lambda neighbors: result),
@@ -713,7 +712,7 @@ def test_vectorized_read_only_result_with_a_writable_sibling_is_never_retained(d
         return result
 
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         range(10),
         ((0, 0),),
         Rule("increment", lambda obs: obs[0] + 1, vectorized=advance),
@@ -750,7 +749,7 @@ def test_object_hook_freezes_all_cells_before_checking_the_alphabet():
         return isinstance(value, MappingProxyType) and type(value["tag"][0]) is int
 
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         accepts,
         (),
         Rule("object", lambda obs: 0, vectorized=lambda neighbors: result),
@@ -767,7 +766,7 @@ def test_object_hook_freezes_all_cells_before_checking_the_alphabet():
 )
 def test_vectorized_output_rejects_unsupported_array_storage(result):
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         lambda x: True,
         (),
         Rule("invalid", lambda obs: 0, vectorized=lambda neighbors: result),
@@ -785,7 +784,7 @@ def test_object_hook_results_freeze_mutable_cells():
     result[0] = cell
     result.setflags(write=False)
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         lambda value: True,
         (),
         Rule("label", lambda obs: cell, vectorized=lambda neighbors: result),
@@ -848,7 +847,7 @@ def test_timeline_does_not_round_large_unsigned_seed_values(history, limit):
         vectorized=lambda neighbors: np.array(-1, dtype=np.int64),
     )
     program = SimpleProgram(
-        spaces.cartesian(("t",)), (large, -1), ((1 - history,),), rule
+        spaces.cartesian(0), (large, -1), ((1 - history,),), rule
     )
     episode = _parity(program, initial, limit)
     assert episode.values.dtype == object
@@ -865,7 +864,7 @@ def test_timeline_does_not_round_large_unsigned_seed_values(history, limit):
 def test_mixed_spacetime_gather_preserves_duplicates_and_order(boundary):
     window = np.arange(18).reshape(3, 2, 3)
     state = seeds.dense(window, start_time=-1)
-    space = spaces.cartesian(("t", "y", "x"), boundary=boundary)
+    space = spaces.cartesian(2, boundary=boundary)
     offsets = ((-1, 1, 0), (0, 0, -1), (-2, 0, 0), (-1, 1, 0), (0, 0, 1))
     neighbors = gather_neighbors(window, offsets, boundary)
     for point in space.coordinates(state):
@@ -888,7 +887,7 @@ def test_constant_padding_promotes_only_one_lag_without_rounding_other_lags():
 def test_temporal_cells_survive_padding_and_mixed_object_timelines(dtype):
     initial = seeds.dense(np.array([["NaT", 1], [2, "NaT"]], dtype=dtype))
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Constant("edge")),
+        spaces.cartesian(1, boundary=Constant("edge")),
         lambda value: isinstance(value, (str, tuple, np.datetime64, np.timedelta64)),
         ((0, -1), (-1, 0)),
         lambda observed: observed,
@@ -918,7 +917,7 @@ def test_mutating_vectorized_hooks_cannot_edit_history_or_retained_rows(offsets)
         return output
 
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=Wrap()),
+        spaces.cartesian(1, boundary=Wrap()),
         (0, 1),
         offsets,
         Rule("copy", lambda obs: obs[0], vectorized=mutate),
@@ -948,7 +947,7 @@ def test_mid_run_widening_detaches_reused_results_without_replaying_history():
         return scratch
 
     program = SimpleProgram(
-        spaces.cartesian(("t",)),
+        spaces.cartesian(0),
         range(1000),
         neighborhoods.lags(0, -1),
         Rule("sum", sum, vectorized=add),

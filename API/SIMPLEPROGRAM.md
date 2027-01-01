@@ -7,7 +7,7 @@ four selected values.
 
 | Field | Type | Responsibility |
 | --- | --- | --- |
-| `space` | `Space` | [Axes, coordinate enumeration and boundary](SPACES.md) |
+| `space` | `Space` | [Spatial rank, coordinate enumeration and boundary](SPACES.md) |
 | `alphabet` | `object` | [Membership container or predicate](ALPHABETS.md) |
 | `neighborhood` | `object` | [Ordered spacetime offsets or address function](NEIGHBORHOODS.md) |
 | `rule` | `Callable[[tuple[object, ...]], object]` | [One transition from observed values to a successor value](RULES.md) |
@@ -19,7 +19,7 @@ from ca import SimpleProgram, Wrap, rollout, seeds, spaces
 from ca.catalog.automata import elementary_ca
 
 program = SimpleProgram(
-    space=spaces.cartesian(("t", "x"), boundary=Wrap()),
+    space=spaces.cartesian(1, boundary=Wrap()),
     alphabet=(0, 1),
     neighborhood=((0, -1), (0, 0), (0, 1)),
     rule=elementary_ca.rule(30),

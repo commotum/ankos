@@ -68,7 +68,7 @@ def _lagcounts_vectorized(neighbors, table):
 
 def _lagcounts_program(table: tuple[int, ...]) -> SimpleProgram:
     return SimpleProgram(
-        spaces.cartesian(("t",)),
+        spaces.cartesian(0),
         tuple(sorted(set(table))),
         neighborhoods.lags(*range(0, -10, -1)),
         Rule("lagcounts", _lagcounts, (table,), vectorized=_lagcounts_vectorized),
@@ -122,7 +122,7 @@ def _ar2_vectorized(neighbors, a, b):
 @pytest.mark.parametrize("a, b", [(1, 1), (89, 61)])
 def test_ar2_chronological_seed_current_first_reads_and_wide_arithmetic(a, b):
     program = SimpleProgram(
-        spaces.cartesian(("t",)),
+        spaces.cartesian(0),
         tuple(range(97)),
         neighborhoods.lags(0, -1),
         Rule("ar2", _ar2, (a, b), vectorized=_ar2_vectorized),
@@ -161,7 +161,7 @@ def _reversible_vectorized(neighbors, rule):
     "boundary", [Constant(0), Constant(1), Wrap(), Edge(), Reflect(), Symmetric()]
 )
 def test_second_order_eca_recovers_previous_row_and_resumes(boundary):
-    space = spaces.cartesian(("t", "x"), boundary=boundary)
+    space = spaces.cartesian(1, boundary=boundary)
     program = SimpleProgram(
         space,
         eca.ALPHABET,
@@ -221,7 +221,7 @@ def test_graph_neighborhoods_read_the_selected_time_and_preserve_vertex_order(hi
 
 def test_mapped_cartesian_history_compares_by_coordinates_and_resumes():
     program = SimpleProgram(
-        spaces.cartesian(("t", "y", "x"), boundary=Wrap()),
+        spaces.cartesian(2, boundary=Wrap()),
         range(100),
         ((-1, 1, 0), (0, 0, 1)),
         max,

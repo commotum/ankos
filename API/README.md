@@ -21,7 +21,7 @@ rollout(SIMPLEPROGRAM, STATE, limit)   -> EPISODE(program, data)
 
 | Document | Contract |
 | --- | --- |
-| [Spaces](SPACES.md) | Axes, spatial support and typed boundaries |
+| [Spaces](SPACES.md) | Spatial rank, support and typed boundaries |
 | [Alphabets](ALPHABETS.md) | Membership checks and finite symbol order |
 | [Neighborhoods](NEIGHBORHOODS.md) | Spacetime offsets, history and callable address selection |
 | [Rules](RULES.md) | Scalar transitions, lookup tables and vectorized hooks |

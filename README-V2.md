@@ -50,7 +50,7 @@ least one complete history window, matching support, rank and valid cells.
 
 | Value | Responsibility |
 | --- | --- |
-| [Space](API/SPACES.md) | Name the axes, enumerate spatial sites and resolve exterior reads. |
+| [Space](API/SPACES.md) | Set the spatial rank, enumerate sites and resolve exterior reads. |
 | [Alphabet](API/ALPHABETS.md) | Specify which values a cell can hold. |
 | [Neighborhood](API/NEIGHBORHOODS.md) | Select spacetime coordinates in read order. |
 | [Rule](API/RULES.md) | Map the observed values to one successor value. |
@@ -61,7 +61,7 @@ Here a cell becomes `1` if any of the left, center and right cells is `1`.
 from ca import Constant, SimpleProgram, neighborhoods, seeds, spaces, step
 
 program = SimpleProgram(
-    space=spaces.cartesian(("t", "x"), boundary=Constant(0)),
+    space=spaces.cartesian(1, boundary=Constant(0)),
     alphabet=(0, 1),
     neighborhood=neighborhoods.ball(1, 1),
     rule=lambda observed: int(any(observed)),
@@ -75,12 +75,16 @@ assert later.as_array().tolist() == [[0, 1, 1, 1, 0]]
 assert initial[7, 1] == 0 and later[8, 1] == 1
 ```
 
+`spaces.cartesian(1)` defines a line. The initial State supplies its length.
+For a grid, use `spaces.cartesian(2)` and a State of shape `(T, rows, columns)`.
+The last spatial index varies fastest.
+
 Each offset starts with a time displacement `dt <= 0`. A zero reads the
 newest time. The other components displace the spatial position. For
 dense Cartesian execution,
 
 ```text
-len(offset) == len(space.axes) == space.ndim == state.values.ndim
+len(offset) == 1 + space.spatial_ndim == space.ndim == state.values.ndim
 ```
 
 [Boundaries](API/SPACES.md#boundary-laws) apply only to space. The Cartesian
@@ -107,7 +111,7 @@ value second.
 from ca import SimpleProgram, evolve, neighborhoods, rollout, seeds, spaces
 
 program = SimpleProgram(
-    space=spaces.cartesian(("t",)),
+    space=spaces.cartesian(0),
     alphabet=range(97),
     neighborhood=neighborhoods.lags(0, -1),
     rule=lambda observed: sum(observed) % 97,

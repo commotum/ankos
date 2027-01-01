@@ -20,10 +20,7 @@ NEIGHBORHOOD = (
     (0, 0),
     (0, 1),
 )
-DEFAULT_SPACE = space_values.cartesian(
-    ("t", "x"),
-    boundary=space_values.constant(0),
-)
+DEFAULT_SPACE = space_values.cartesian(1, boundary=space_values.constant(0))
 
 
 def _apply_rule(

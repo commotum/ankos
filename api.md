@@ -6,7 +6,7 @@ A [SimpleProgram](API/SIMPLEPROGRAM.md) specifies the dynamics. A
 the entire run.
 
 ```text
-Space(axes, boundary, coordinates)
+Space(spatial_ndim, boundary, coordinates)
 SimpleProgram(space, alphabet, neighborhood, rule)
 State(start_time, values, support=None, relations=...)
 Episode(program, data)
@@ -16,7 +16,7 @@ Time is the first axis. Coordinates are `(t, *spatial)` and fixed offsets
 are `(dt, *displacement)`. For every fixed offset on a dense Cartesian box,
 
 ```text
-len(offset) == len(space.axes) == space.ndim == state.values.ndim
+len(offset) == 1 + space.spatial_ndim == space.ndim == state.values.ndim
 ```
 
 ```python
@@ -44,15 +44,16 @@ assert next(stream) == episode[1:2]
 
 | Field | Representation | Meaning |
 | --- | --- | --- |
-| [space](API/SPACES.md) | `Space(axes, boundary, coordinates)` | Axes, spatial enumeration and exterior reads |
+| [space](API/SPACES.md) | `Space(spatial_ndim, boundary, coordinates)` | Spatial rank, enumeration and exterior reads |
 | [alphabet](API/ALPHABETS.md) | Membership container or predicate | Values admitted at each coordinate |
 | [neighborhood](API/NEIGHBORHOODS.md) | Tuple of spacetime offsets or callable | Ordered read addresses |
 | [rule](API/RULES.md) | Plain callable or named `Rule` | One new value for the observed tuple |
 
-Space axes begin with `"t"`. `space.spatial_ndim == space.ndim - 1`.
+`space.spatial_ndim` counts the ordered components after time.
 `space.coordinates(state)` enumerates spatial tuples for one slice.
-`spaces.cartesian` uses a zero-based box. `spaces.relational` uses ordered
-vertices. Cartesian reads require Python integers, excluding booleans, on
+`spaces.cartesian(n)` uses a zero-based box of spatial rank `n`.
+`spaces.relational()` uses one component per address, the vertex identifier.
+Cartesian reads require Python integers, excluding booleans, on
 every axis. Custom Spaces must enumerate unique, rank-matching addresses on
 every window and slice.
 
@@ -120,7 +121,7 @@ requirements and accepts at least `H` slices.
 from ca import SimpleProgram, neighborhoods, rollout, seeds, spaces
 
 program = SimpleProgram(
-    spaces.cartesian(("t",)),
+    spaces.cartesian(0),
     range(97),
     neighborhoods.lags(0, -1),
     lambda observed: sum(observed) % 97,

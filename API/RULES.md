@@ -68,7 +68,7 @@ def vectorized(neighbors):
     return np.asarray((3 * current + previous) % 97, dtype=np.uint8)
 
 program = SimpleProgram(
-    spaces.cartesian(("t",)), range(97), neighborhoods.lags(0, -1),
+    spaces.cartesian(0), range(97), neighborhoods.lags(0, -1),
     Rule("ar2", transition, vectorized=vectorized),
 )
 initial = seeds.dense(np.array([10, 90], dtype=np.uint8), start_time=-1)

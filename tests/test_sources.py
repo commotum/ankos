@@ -9,11 +9,11 @@ from ca import Episode, SimpleProgram, Space, State, rollout, seeds, spaces
 
 def spaces_source() -> Iterator[Space]:
     yield spaces.cartesian(
-        axes=("t", "x"),
+        spatial_ndim=1,
         boundary=spaces.constant(0),
     )
     yield spaces.cartesian(
-        axes=("t", "x"),
+        spatial_ndim=1,
         boundary=spaces.wrap(),
     )
 
@@ -24,7 +24,7 @@ def alphabets_source() -> Iterator[tuple[int, ...]]:
 
 
 def neighborhoods_source(space: Space) -> Iterator[tuple[tuple[int, ...], ...]]:
-    if space.axes != ("t", "x"):
+    if space.spatial_ndim != 1 or space.coordinates is not spaces.box_coordinates:
         return
     yield ((0, 0),)
     yield ((0, -1), (0, 0))

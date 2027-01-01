@@ -41,7 +41,7 @@ def _binary_line(
 ) -> SimpleProgram:
     return SimpleProgram(
         space=spaces.cartesian(
-            axes=("t", "x"),
+            spatial_ndim=1,
             boundary=boundary,
         ),
         alphabet=(0, 1),
@@ -125,7 +125,7 @@ def test_wrap_and_constant_boundaries_differ_at_edge() -> None:
 )
 def test_reflection_and_edge_repetition_at_both_ends(values, boundary, left):
     row = seeds.dense([values])
-    space = spaces.cartesian(("t", "x"), boundary=boundary)
+    space = spaces.cartesian(1, boundary=boundary)
 
     # Walk outward past a full reflection period on each side.
     for distance, i in enumerate(left, 1):
@@ -146,7 +146,7 @@ def test_square_edges_and_corners(
     boundary: Boundary, expected: tuple[int, ...]
 ) -> None:
     square = seeds.dense(np.arange(9).reshape(1, 3, 3))
-    space = spaces.cartesian(("t", "y", "x"), boundary=boundary)
+    space = spaces.cartesian(2, boundary=boundary)
     addresses = ((-1, 0), (0, -1), (-1, -1), (3, 3))
     assert (
         tuple(spaces.read(space, square, (0, *point)) for point in addresses)
@@ -167,7 +167,7 @@ def test_cube_faces_edges_and_corners(
     boundary: Boundary, expected: tuple[int, ...]
 ) -> None:
     cube = seeds.dense(np.arange(27).reshape(1, 3, 3, 3))
-    space = spaces.cartesian(("t", "z", "y", "x"), boundary=boundary)
+    space = spaces.cartesian(3, boundary=boundary)
     addresses = ((-1, 0, 0), (-1, -1, 0), (-1, -1, -1), (3, 3, 3))
     assert (
         tuple(spaces.read(space, cube, (0, *point)) for point in addresses) == expected
@@ -176,16 +176,16 @@ def test_cube_faces_edges_and_corners(
 
 def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
     state = State(7, {(7, 0): 1, (7, 2): 0})
-    space = Space(("t", "x"), Constant(0), lambda state: ((0,), (1,), (2,)))
+    space = Space(1, Constant(0), lambda state: ((0,), (1,), (2,)))
 
     assert spaces.read(space, state, (7, 0)) == 1
     assert spaces.read(space, state, (7, -1)) == 0
     with pytest.raises(ValueError, match="incomplete at a realized coordinate"):
         spaces.read(space, state, (7, 1))
-    with pytest.raises(ValueError, match="axes"):
+    with pytest.raises(ValueError, match="rank"):
         spaces.read(space, state, (0,))
     with pytest.raises(KeyError):
-        spaces.read(Space(space.axes, None, space.coordinates), state, (7, 3))
+        spaces.read(Space(space.spatial_ndim, None, space.coordinates), state, (7, 3))
     with pytest.raises(ValueError, match="complete realized Space support"):
         validate_state(SimpleProgram(space, (0, 1), ((0, 0),), sum), state)
 
@@ -195,11 +195,13 @@ def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
         return (0,)
 
     for boundary in (spaces.wrap, spaces.edge, spaces.reflect, spaces.symmetric):
-        custom = Space(space.axes, boundary(normalize), space.coordinates)
+        custom = Space(space.spatial_ndim, boundary(normalize), space.coordinates)
         assert spaces.read(custom, state, (7, 3)) == 1
         with pytest.raises(KeyError, match="history"):
             spaces.read(custom, state, (8, -1))
-        invalid = Space(space.axes, boundary(lambda a, s: a), space.coordinates)
+        invalid = Space(
+            space.spatial_ndim, boundary(lambda a, s: a), space.coordinates
+        )
         with pytest.raises(ValueError, match="normalization"):
             spaces.read(invalid, state, (7, 3))
 
@@ -209,7 +211,7 @@ def test_exterior_reads_are_distinct_from_missing_realized_values() -> None:
 )
 def test_time_is_validated_before_spatial_boundaries(boundary):
     state = seeds.dense([[1, 0], [0, 1]], start_time=-1)
-    space = spaces.cartesian(("t", "x"), boundary=boundary)
+    space = spaces.cartesian(1, boundary=boundary)
     for t in (-2, 1):
         for x in (0, 99):
             with pytest.raises(KeyError, match=f"time {t} is outside State history"):
@@ -265,7 +267,7 @@ def test_relational_rollout_preserves_ordered_adjacency_and_can_resume() -> None
 def test_scalar_cartesian_states_have_one_empty_spatial_coordinate(
     boundary: Boundary,
 ) -> None:
-    space = Space(axes=("t",), boundary=boundary, coordinates=spaces.box_coordinates)
+    space = Space(spatial_ndim=0, boundary=boundary, coordinates=spaces.box_coordinates)
     program = SimpleProgram(
         space, (0, 1), ((0,),), lambda observed: int(not observed[0])
     )
@@ -292,7 +294,7 @@ def test_scalar_cartesian_states_have_one_empty_spatial_coordinate(
 
 def test_multidimensional_step_keeps_box_order_and_spatial_axes() -> None:
     program = SimpleProgram(
-        space=spaces.cartesian(("t", "y", "x"), boundary=Wrap()),
+        space=spaces.cartesian(2, boundary=Wrap()),
         alphabet=lambda value: type(value) is int,
         neighborhood=((0, -1, 1),),
         rule=_left_value,
@@ -300,6 +302,14 @@ def test_multidimensional_step_keeps_box_order_and_spatial_axes() -> None:
     initial = seeds.dense([[[0, 1, 2], [3, 4, 5]]], start_time=-1)
     episode = rollout(program, initial, 1)
 
+    assert program.space.coordinates(initial) == (
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (1, 0),
+        (1, 1),
+        (1, 2),
+    )
     assert episode.as_array().shape == (2, 2, 3)
     assert episode[1:].time == 0
     assert episode.as_array()[1].tolist() == [[4, 5, 3], [1, 2, 0]]
@@ -311,7 +321,7 @@ def test_multidimensional_step_keeps_box_order_and_spatial_axes() -> None:
 
 def test_custom_support_preserves_dense_storage_and_coordinate_order() -> None:
     state = seeds.dense([[1, 0]])
-    custom = Space(("t", "x"), None, lambda current: ((1,), (0,)))
+    custom = Space(1, None, lambda current: ((1,), (0,)))
     seen = []
 
     def observe(values):
@@ -327,9 +337,9 @@ def test_custom_support_preserves_dense_storage_and_coordinate_order() -> None:
     mapped = State(0, state.as_mapping())
     assert not rollout(program, mapped, 3).is_dense
 
-    duplicate = Space(("t", "x"), None, lambda current: ((0,), (0,)))
-    wrong_rank = Space(("t", "x"), None, lambda current: ((0, 0),))
-    for space, message in ((duplicate, "duplicate"), (wrong_rank, "axes")):
+    duplicate = Space(1, None, lambda current: ((0,), (0,)))
+    wrong_rank = Space(1, None, lambda current: ((0, 0),))
+    for space, message in ((duplicate, "duplicate"), (wrong_rank, "rank")):
         invalid = SimpleProgram(space, (0, 1), neighborhoods.current, _left_value)
         with pytest.raises(ValueError, match=message):
             validate_state(invalid, state)
@@ -340,7 +350,7 @@ def test_dense_successors_preserve_native_values_and_use_scalar_rules() -> None:
         raise AssertionError("the vectorized hook was invoked")
 
     program = SimpleProgram(
-        space=spaces.cartesian(("t", "x")),
+        space=spaces.cartesian(1),
         alphabet=(0, 1),
         neighborhood=neighborhoods.current,
         rule=Rule("identity", _left_value, vectorized=unused_hook),
@@ -355,7 +365,7 @@ def test_dense_successors_preserve_native_values_and_use_scalar_rules() -> None:
 
 def test_dense_successors_preserve_mixed_symbols_and_tuple_cells() -> None:
     program = SimpleProgram(
-        space=spaces.cartesian(("t", "x")),
+        space=spaces.cartesian(1),
         alphabet=lambda value: True,
         neighborhood=neighborhoods.current,
         rule=lambda observed: "on" if observed[0] else 0,
@@ -381,7 +391,7 @@ def test_dense_successors_never_truncate_wider_rule_outputs() -> None:
         (np.float32, 0.1, np.float64),
     ):
         program = SimpleProgram(
-            space=spaces.cartesian(("t", "x")),
+            space=spaces.cartesian(1),
             alphabet=(0, output),
             neighborhood=neighborhoods.current,
             rule=lambda observed: output,
@@ -451,7 +461,7 @@ def test_episode_requires_a_program_and_a_state() -> None:
 
 @pytest.mark.parametrize("mapped", [False, True])
 def test_episode_and_state_index_coordinates_without_a_sequence_protocol(mapped):
-    program = SimpleProgram(spaces.cartesian(("t",)), (0, 1), ((0,),), _left_value)
+    program = SimpleProgram(spaces.cartesian(0), (0, 1), ((0,),), _left_value)
     state = seeds.dense([1, 0, 1], start_time=-1, relations={"label": ["x"]})
     if mapped:
         state = State(-1, state.as_mapping(), relations=state.relations)
@@ -507,7 +517,7 @@ def test_rollout_validates_the_alphabet_once_per_retained_cell(backend, limit):
         return type(cell) is int
 
     program = SimpleProgram(
-        spaces.cartesian(("t", "x")),
+        spaces.cartesian(1),
         admits,
         ((0, 0), (-1, 0)),
         Rule("add", sum, vectorized=lambda neighbors: neighbors.sum(axis=0)),
@@ -529,7 +539,7 @@ def test_scalar_outputs_are_frozen_before_validation_and_the_next_call(backend):
     def accepts(value):
         return type(value) is int or (type(value) is tuple and type(value[0]) is int)
 
-    program = SimpleProgram(spaces.cartesian(("t", "x")), accepts, ((0, 0),), change)
+    program = SimpleProgram(spaces.cartesian(1), accepts, ((0, 0),), change)
     state = seeds.dense([[1, 2, 3]])
     result = step(program, state, backend=backend)
     scratch.clear()
@@ -549,7 +559,7 @@ def test_scalar_outputs_are_frozen_before_validation_and_the_next_call(backend):
 def test_constant_and_scalar_rule_numpy_integers_have_python_arithmetic(backend):
     boundary = Constant(np.int8(127))
     program = SimpleProgram(
-        spaces.cartesian(("t", "x"), boundary=boundary),
+        spaces.cartesian(1, boundary=boundary),
         lambda value: type(value) is int,
         ((0, -1),),
         lambda observed: np.int16(observed[0] + 1),
@@ -563,7 +573,7 @@ def test_constant_and_scalar_rule_numpy_integers_have_python_arithmetic(backend)
 @pytest.mark.parametrize("mapped", [False, True])
 @pytest.mark.parametrize(
     "bad, message",
-    [(((0,), (0,)), "duplicate"), (((0, 1),), "axes"), (((1,),), "support")],
+    [(((0,), (0,)), "duplicate"), (((0, 1),), "rank"), (((1,),), "support")],
 )
 def test_custom_space_validates_successor_windows_and_slices(mapped, bad, message):
     dense = seeds.dense([[0, 1], [1, 0]])
@@ -575,7 +585,7 @@ def test_custom_space_validates_successor_windows_and_slices(mapped, bad, messag
             return bad if state.time == 2 and len(state) == length else ((1,), (0,))
 
         program = SimpleProgram(
-            Space(("t", "x"), None, coordinates), (0, 1), ((-1, 0),), _left_value
+            Space(1, None, coordinates), (0, 1), ((-1, 0),), _left_value
         )
         with pytest.raises(ValueError, match=message):
             step(program, initial)
@@ -591,7 +601,7 @@ def test_custom_space_must_agree_with_every_slice_of_the_window() -> None:
     def changing_coordinates(state):
         return ((0,),) if state.times == range(4, 5) else ((0,), (1,))
 
-    space = Space(("t", "x"), None, changing_coordinates)
+    space = Space(1, None, changing_coordinates)
     program = SimpleProgram(space, (0, 1), ((-1, 0),), _left_value)
     dense = seeds.dense([[1, 0], [0, 1]], start_time=3)
     for state in (dense, State(3, dense.as_mapping())):
@@ -601,7 +611,7 @@ def test_custom_space_must_agree_with_every_slice_of_the_window() -> None:
 
 @pytest.mark.parametrize("operation, args", [(step, ()), (evolve, ()), (rollout, (0,))])
 def test_execution_eagerly_requires_exact_history(operation, args):
-    program = SimpleProgram(spaces.cartesian(("t",)), (0, 1), ((-1,),), _left_value)
+    program = SimpleProgram(spaces.cartesian(0), (0, 1), ((-1,),), _left_value)
     for values in ([1], [1, 0, 1]):
         for backend in ("auto", "python", "numpy"):
             with pytest.raises(ValueError, match="exactly 2 history"):

@@ -127,7 +127,7 @@ def _coordinates(space: Space, state: State) -> tuple[Coordinate, ...]:
         not isinstance(item, tuple) or len(item) != space.spatial_ndim
         for item in spatial
     ):
-        raise ValueError("realized coordinates do not match Space axes")
+        raise ValueError("realized coordinates do not match Space spatial rank")
     expected = set(spatial)
     if len(expected) != len(spatial):
         raise ValueError("Space produced duplicate realized coordinates")
@@ -147,7 +147,7 @@ def _coordinates(space: Space, state: State) -> tuple[Coordinate, ...]:
 def _validate_support(space: Space, state: State) -> None:
     if space.coordinates is spaces.box_coordinates:
         if len(_spatial_box_shape(state)) != space.spatial_ndim:
-            raise ValueError("State rank does not match Space axes")
+            raise ValueError("State rank does not match Space rank")
         return
 
     _coordinates(space, state)

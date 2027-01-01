@@ -16,7 +16,7 @@ pair directly to [rollout](EPISODE.md).
 | --- | --- |
 | `ALPHABET` | `(0, 1)` |
 | `NEIGHBORHOOD` | `((0, -1), (0, 0), (0, 1))` in left/self/right order |
-| `DEFAULT_SPACE` | `spaces.cartesian(("t", "x"), boundary=Constant(0))` |
+| `DEFAULT_SPACE` | `spaces.cartesian(1, boundary=Constant(0))` |
 
 ```text
 rule(number) -> Rule
@@ -28,9 +28,9 @@ centered_seeds(widths) -> Iterator[State]
 ```
 
 `rule(number)` selects a [vectorized Rule](RULES.md) with a Wolfram index
-from 0 through 255. `program` requires a Cartesian Space with one spatial
-axis of any name. Its history is one. For each number in order, `programs`
-yields one program per selected Space.
+from 0 through 255. `program` requires a Cartesian Space of spatial rank one.
+Its history is one. For each number in order, `programs` yields one program
+per selected Space.
 
 `centered_seed(width)` uses [seeds.dense](SEEDS.md) to place a single
 `1` in the center of a row of zeros at time zero. Width must be a positive
@@ -43,7 +43,7 @@ boundary law for this finite row.
 from ca import rollout, spaces
 from ca.catalog.automata import elementary_ca
 
-ring = spaces.cartesian(("t", "x"), boundary=spaces.wrap())
+ring = spaces.cartesian(1, boundary=spaces.wrap())
 programs = elementary_ca.programs(
     numbers=(30, 90, 110),
     spaces=(elementary_ca.DEFAULT_SPACE, ring),

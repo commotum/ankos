@@ -73,15 +73,15 @@ def test_rollout_can_resume_at_any_intermediate_state() -> None:
 def test_boundary_choice_changes_edge_reads_without_changing_seed() -> None:
     seed = seeds.dense([[1, 0, 0, 0, 0]])
     constant_zero = spaces.cartesian(
-        axes=("t", "x"),
+        spatial_ndim=1,
         boundary=spaces.constant(0),
     )
     constant_one = spaces.cartesian(
-        axes=("t", "x"),
+        spatial_ndim=1,
         boundary=spaces.constant(1),
     )
     wrapped = spaces.cartesian(
-        axes=("t", "x"),
+        spatial_ndim=1,
         boundary=spaces.wrap(),
     )
     constant = rollout(eca.program(90), seed, limit=1)
@@ -105,13 +105,13 @@ def test_boundary_choice_changes_edge_reads_without_changing_seed() -> None:
     assert _row(one[1:2], 5) == (1, 0, 0, 0, 1)
 
 
-def test_elementary_program_requires_a_cartesian_line_with_any_axis_name() -> None:
-    line = spaces.cartesian(("t", "i"))
+def test_elementary_program_requires_a_cartesian_line() -> None:
+    line = spaces.cartesian(1)
     assert eca.program(30, space=line).space is line
     for space in (
-        spaces.relational(("t", "x")),
-        spaces.cartesian(("t",)),
-        spaces.cartesian(("t", "x", "y")),
+        spaces.relational(),
+        spaces.cartesian(0),
+        spaces.cartesian(2),
     ):
         with pytest.raises(ValueError, match="1D Cartesian Space"):
             eca.program(30, space=space)

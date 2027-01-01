@@ -78,7 +78,7 @@ def test_relative_times_must_be_nonpositive_integers(invalid):
     with pytest.raises(ValueError, match="dt"):
         neighborhoods.lags(0, invalid)
     with pytest.raises(ValueError, match="dt"):
-        SimpleProgram(spaces.cartesian(("t",)), (0, 1), ((invalid,),), sum)
+        SimpleProgram(spaces.cartesian(0), (0, 1), ((invalid,),), sum)
     offsets = ((-1, 0), (invalid, 0))
     with pytest.raises(ValueError, match="dt"):
         neighborhoods.history_depth(offsets)
@@ -104,7 +104,7 @@ def test_declared_callable_history_must_be_a_positive_integer(history):
     with pytest.raises(ValueError, match="positive integer"):
         neighborhoods.history_depth(select)
     with pytest.raises(ValueError, match="positive integer"):
-        SimpleProgram(spaces.cartesian(("t",)), (0, 1), select, sum)
+        SimpleProgram(spaces.cartesian(0), (0, 1), select, sum)
 
 
 def test_relation_neighborhood_uses_state_data_and_preserves_order() -> None:
