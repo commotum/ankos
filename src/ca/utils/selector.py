@@ -208,6 +208,9 @@ def on_shell(
     _validate_radius(radius)
     if not _finite_real(thickness) or thickness <= 0:
         raise ValueError("thickness must be finite and positive")
+    # The inner ball is empty. Subtraction here could wrap for unsigned inputs.
+    if thickness > radius:
+        return within_radius(radius, metric=metric, center=center)
     inner = radius - thickness
 
     def matches_shell(coordinate: Coordinate) -> bool:

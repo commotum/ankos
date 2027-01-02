@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from ca import SimpleProgram, State, neighborhoods, rollout, seeds, selector, spaces
@@ -108,6 +109,8 @@ def test_shell_is_outer_ball_without_the_closed_inner_ball(metric, radius, thick
 def test_zero_radius_and_empty_shells() -> None:
     assert neighborhoods.shell(0, 0) == ((0,),)
     assert neighborhoods.shell(2, 0, dt=-1) == ((-1, 0, 0),)
+    assert neighborhoods.shell(2, np.uint32(0)) == ((0, 0, 0),)
+    assert neighborhoods.shell(1, 1, thickness=np.uint32(2)) == neighborhoods.ball(1, 1)
     empty = neighborhoods.shell(1, 1.5, thickness=0.5, dt=-1)
     assert empty == ()
     assert neighborhoods.history_depth(empty) == 1
