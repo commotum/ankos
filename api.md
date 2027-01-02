@@ -71,6 +71,11 @@ spatial boundary. The Rule receives the resulting values in read order.
 `Constant.value` and Rule outputs undergo the same scalar conversion and
 recursive freezing as [State cells](API/STATES.md) before Alphabet checks.
 
+[`neighborhoods.shell`](API/NEIGHBORHOODS.md#builders) and `selector.on_shell`
+select `radius - thickness < distance <= radius` for every metric. The
+keyword-only `thickness` defaults to one. For exact-distance selection
+use [`selector.at_distance`](API/NEIGHBORHOODS.md#metric-predicates).
+
 `program.history` is the required window length `H`. For fixed offsets it is
 one minus the smallest `dt`, or one for an empty tuple. A callable can set
 a positive integer `.history` and otherwise uses one.

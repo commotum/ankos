@@ -70,6 +70,57 @@ def test_ball_shell_and_lags_keep_spatial_order_at_each_time() -> None:
     assert neighborhoods.lags() == ()
 
 
+def test_euclidean_shell_offsets_preserve_order_and_history() -> None:
+    ring = neighborhoods.shell(2, 2, metric=selector.euclidean, dt=-2)
+    assert ring == (
+        (-2, -2, 0),
+        (-2, -1, -1),
+        (-2, -1, 1),
+        (-2, 0, -2),
+        (-2, 0, 2),
+        (-2, 1, -1),
+        (-2, 1, 1),
+        (-2, 2, 0),
+    )
+    assert neighborhoods.history_depth(ring) == 3
+    assert len(neighborhoods.shell(2, 3, metric=selector.euclidean)) == 16
+    assert len(neighborhoods.shell(3, 2, metric=selector.euclidean)) == 26
+
+
+@pytest.mark.parametrize(
+    "metric", [selector.taxicab, selector.euclidean, selector.chebyshev]
+)
+@pytest.mark.parametrize(
+    "radius, thickness", [(2, 1), (3, 2), (1.5, 0.5), (1, 1.5), (0, 1)]
+)
+def test_shell_is_outer_ball_without_the_closed_inner_ball(metric, radius, thickness):
+    outer = neighborhoods.ball(2, radius, metric=metric)
+    inner = (
+        neighborhoods.ball(2, radius - thickness, metric=metric)
+        if radius >= thickness
+        else ()
+    )
+    expected = tuple(offset for offset in outer if offset not in inner)
+    shell = neighborhoods.shell(2, radius, metric=metric, thickness=thickness)
+    assert shell == expected
+
+
+def test_zero_radius_and_empty_shells() -> None:
+    assert neighborhoods.shell(0, 0) == ((0,),)
+    assert neighborhoods.shell(2, 0, dt=-1) == ((-1, 0, 0),)
+    empty = neighborhoods.shell(1, 1.5, thickness=0.5, dt=-1)
+    assert empty == ()
+    assert neighborhoods.history_depth(empty) == 1
+
+
+def test_invalid_sizes_are_rejected_before_lattice_enumeration() -> None:
+    for builder in (neighborhoods.ball, neighborhoods.shell):
+        with pytest.raises(ValueError, match="radius"):
+            builder(2, float("inf"))
+    with pytest.raises(ValueError, match="thickness"):
+        neighborhoods.shell(2, 1, thickness=0)
+
+
 @pytest.mark.parametrize("invalid", [1, True, False, -1.0, "0"])
 def test_relative_times_must_be_nonpositive_integers(invalid):
     for builder in (neighborhoods.ball, neighborhoods.shell):

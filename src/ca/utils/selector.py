@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from math import isclose, sqrt
+from math import isclose, isfinite, sqrt
+from numbers import Real
 
 
 Coordinate = tuple[object, ...]
@@ -174,6 +175,15 @@ def _displacement(
         raise TypeError("metric predicates require subtractable coordinates") from error
 
 
+def _finite_real(value: object) -> bool:
+    return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value)
+
+
+def _validate_radius(radius: float) -> None:
+    if not _finite_real(radius) or radius < 0:
+        raise ValueError("radius must be finite and nonnegative")
+
+
 def within_radius(
     radius: float,
     *,
@@ -182,8 +192,7 @@ def within_radius(
 ) -> Predicate:
     """Select coordinates at most ``radius`` from an optional center."""
 
-    if radius < 0:
-        raise ValueError("radius must be nonnegative")
+    _validate_radius(radius)
     return lambda coordinate: metric(_displacement(coordinate, center)) <= radius
 
 
@@ -192,11 +201,30 @@ def on_shell(
     *,
     metric: Metric = taxicab,
     center: Coordinate | None = None,
+    thickness: float = 1,
 ) -> Predicate:
-    """Select coordinates exactly one metric radius from an optional center."""
+    """Select distances in ``(radius - thickness, radius]`` from the center."""
 
-    if radius < 0:
-        raise ValueError("radius must be nonnegative")
+    _validate_radius(radius)
+    if not _finite_real(thickness) or thickness <= 0:
+        raise ValueError("thickness must be finite and positive")
+    inner = radius - thickness
+
+    def matches_shell(coordinate: Coordinate) -> bool:
+        return inner < metric(_displacement(coordinate, center)) <= radius
+
+    return matches_shell
+
+
+def at_distance(
+    radius: float,
+    *,
+    metric: Metric = taxicab,
+    center: Coordinate | None = None,
+) -> Predicate:
+    """Select distances equal to ``radius`` under ``math.isclose``."""
+
+    _validate_radius(radius)
     return lambda coordinate: isclose(
         metric(_displacement(coordinate, center)),
         radius,
@@ -224,6 +252,7 @@ def lexicographic_order(
 __all__ = [
     "all_of",
     "any_of",
+    "at_distance",
     "axis_between",
     "axis_equal",
     "chebyshev",

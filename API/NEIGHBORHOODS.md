@@ -37,14 +37,21 @@ requires one slice. For a callable the default is one. An explicit
 
 ```text
 neighborhoods.ball(spatial_ndim, radius, *, dt=0, metric=selector.taxicab)
-neighborhoods.shell(spatial_ndim, radius, *, dt=0, metric=selector.taxicab)
+neighborhoods.shell(spatial_ndim, radius, *, dt=0, metric=selector.taxicab, thickness=1)
 neighborhoods.lags(*dts, spatial_ndim=0)
 ```
 
-A ball includes spatial lattice offsets within the radius. A shell selects
-offsets at the radius using `math.isclose`. Both prepend `dt`. The radius
-must be nonnegative. `spatial_ndim` is a nonnegative integer.
-`lags` supplies zero spatial displacement for each relative time in order.
+Both lattice builders emit spatial offsets in lexicographic order and
+prepend `dt` to each one. Only spatial components contribute to distance.
+`spatial_ndim` is a nonnegative integer. `lags` supplies zero spatial
+displacement for each relative time in order.
+
+A ball includes every offset with `distance <= radius`. A shell uses
+`radius - thickness < distance <= radius` for every metric. The default
+thickness is one distance unit. The center belongs to the shell when
+`thickness > radius`, including at radius zero. Both sizes must be finite
+real numbers, excluding booleans. The radius must be nonnegative and the
+thickness must be positive.
 
 ```python
 from ca import neighborhoods, selector
@@ -57,10 +64,41 @@ assert neighborhoods.history_depth(current + previous) == 2
 assert neighborhoods.lags(0, -1, -2) == ((0,), (-1,), (-2,))
 assert neighborhoods.shell(1, 1, dt=-2) == ((-2, -1), (-2, 1))
 assert len(neighborhoods.ball(2, 1, metric=selector.chebyshev)) == 9
+assert neighborhoods.shell(2, 0, dt=-1) == ((-1, 0, 0),)
+
+ring = neighborhoods.shell(2, 2, metric=selector.euclidean)
+assert len(ring) == 8 and (0, 1, 1) in ring
+assert len(neighborhoods.shell(2, 3, metric=selector.euclidean)) == 16
+assert len(neighborhoods.shell(2, 3, metric=selector.euclidean, thickness=2)) == 24
 ```
 
-`ca.selector` supplies taxicab, Euclidean and Chebyshev metrics, predicates,
-filtering, translation, relation following and ordering.
+## Metric predicates
+
+```text
+selector.within_radius(radius, *, metric=selector.taxicab, center=None)
+selector.on_shell(radius, *, metric=selector.taxicab, center=None, thickness=1)
+selector.at_distance(radius, *, metric=selector.taxicab, center=None)
+```
+
+`within_radius` and `on_shell` use the same bounds as the builders.
+Each predicate measures the displacement from `center`, which defaults
+to the origin. Supply coordinates of the same rank as the center.
+`selector.select` preserves input order and duplicates.
+
+For the previous exact-distance behavior, use `selector.at_distance`.
+It compares the distance to the requested radius with `math.isclose`.
+For example, only four lattice sites lie exactly two Euclidean units
+from the center. The other four sites in the shell lie at distance √2.
+
+```python
+from ca import selector
+
+points = ((2, 2), (1, 2), (3, 1))
+ring = selector.on_shell(2, metric=selector.euclidean, center=(1, 1))
+exact = selector.at_distance(2, metric=selector.euclidean, center=(1, 1))
+assert selector.select(points, ring) == ((2, 2), (3, 1))
+assert selector.select(points, exact) == ((3, 1),)
+```
 
 ## Address functions
 

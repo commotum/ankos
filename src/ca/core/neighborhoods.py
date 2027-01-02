@@ -139,10 +139,12 @@ def shell(
     *,
     dt: int = 0,
     metric: Callable[[tuple[float, ...]], float] = selector.taxicab,
+    thickness: float = 1,
 ) -> tuple[Coordinate, ...]:
-    """Return a spatial lattice shell at relative time dt."""
+    """Return offsets at dt with distance in ``(radius - thickness, radius]``."""
 
-    return _lattice(spatial_ndim, radius, dt, selector.on_shell(radius, metric=metric))
+    predicate = selector.on_shell(radius, metric=metric, thickness=thickness)
+    return _lattice(spatial_ndim, radius, dt, predicate)
 
 
 def resolve(
